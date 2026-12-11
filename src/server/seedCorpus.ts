@@ -224,18 +224,18 @@ Sources: NY_CPLR_214a_Medical_Malpractice, Page 1; NY_CPLR_214a_Medical_Malpract
       },
       stepper_messages: {
         retrieve: 'Shortlisted NY_CPLR_214a_Medical_Malpractice (0.93) with clear dominance (Δ = 0.77 > 0.10).',
-        grade: '2 of 2 retrieved chunks passed Self-RAG relevance floor (≥ 0.40); capped at Top-4.',
+        grade: '2 of 2 retrieved chunks passed the relevance floor (≥ 0.40); capped at Top-4.',
         verify: 'Passed 3-Layer Verification: deterministic citation check (2/2), body length (189w ≥ 15w), and LLM groundedness.'
       },
       latency_ms: 1420,
       timestamp: '2026-10-11T08:05:00Z',
       contract_spec: {
         llm_model: 'qwen2.5:7b-instruct',
-        embedding_model: 'BAAI/bge-m3',
-        chroma_collections: ['legal_cases', 'legal_chunks'],
+        retrieval_method: 'Legal-concept/hash vector plus BM25',
+        index_sections: ['cases', 'page_chunks'],
         chunk_parameters: { target_words: 200, overlap_words: 25 },
         routing: { ambiguity_threshold: 0.1, relevance_floor: 0.4 },
-        reranker_enabled: false
+        phrase_match_boost_enabled: false
       }
     }
   },
@@ -451,18 +451,18 @@ Sources: Fateh_Chand_vs_Balkishan_Das_1963, Page 1; Fateh_Chand_vs_Balkishan_Das
       ],
       stepper_messages: {
         retrieve: 'Competing precedents detected (Δ = 0.03 ≤ 0.10): routing 3 shortlisted cases to Per-Case Isolated Retrieval.',
-        grade: '6 chunks passed Self-RAG floor (≥ 0.40); 2 passages dropped below floor; capped at Top-2 per case.',
+        grade: '6 chunks passed the relevance floor (≥ 0.40); 2 passages dropped below floor; capped at Top-2 per case.',
         verify: '3/3 isolated case syntheses passed Layer 1 citation matching, Layer 1b length check, and Layer 2 LLM groundedness.'
       },
       latency_ms: 2890,
       timestamp: '2026-10-11T08:10:00Z',
       contract_spec: {
         llm_model: 'qwen2.5:7b-instruct',
-        embedding_model: 'BAAI/bge-m3',
-        chroma_collections: ['legal_cases', 'legal_chunks'],
+        retrieval_method: 'Legal-concept/hash vector plus BM25',
+        index_sections: ['cases', 'page_chunks'],
         chunk_parameters: { target_words: 200, overlap_words: 25 },
         routing: { ambiguity_threshold: 0.1, relevance_floor: 0.4 },
-        reranker_enabled: false
+        phrase_match_boost_enabled: false
       }
     }
   },
@@ -585,18 +585,18 @@ Sources: Delaware_Veil_Piercing_Precedents, Page 1; Delaware_Veil_Piercing_Prece
       },
       stepper_messages: {
         retrieve: 'Shortlisted Delaware_Veil_Piercing_Precedents (0.95) with clear dominance (Δ = 0.81 > 0.10).',
-        grade: '2 of 2 retrieved chunks passed Self-RAG relevance floor (≥ 0.40); capped at Top-4.',
+        grade: '2 of 2 retrieved chunks passed the relevance floor (≥ 0.40); capped at Top-4.',
         verify: 'Passed 3-Layer Verification: deterministic citation check (2/2), body length (194w ≥ 15w), and LLM groundedness.'
       },
       latency_ms: 1350,
       timestamp: '2026-10-11T08:14:00Z',
       contract_spec: {
         llm_model: 'qwen2.5:7b-instruct',
-        embedding_model: 'BAAI/bge-m3',
-        chroma_collections: ['legal_cases', 'legal_chunks'],
+        retrieval_method: 'Legal-concept/hash vector plus BM25',
+        index_sections: ['cases', 'page_chunks'],
         chunk_parameters: { target_words: 200, overlap_words: 25 },
         routing: { ambiguity_threshold: 0.1, relevance_floor: 0.4 },
-        reranker_enabled: false
+        phrase_match_boost_enabled: false
       }
     }
   },
@@ -612,7 +612,7 @@ Sources: Delaware_Veil_Piercing_Precedents, Page 1; Delaware_Veil_Piercing_Prece
       query: 'Chevron deference standard after Loper Bright Enterprises',
       requested_mode: 'AUTO',
       executed_mode: 'FAST',
-      auto_routed_reason: 'All retrieved candidate chunks scored below Self-RAG relevance floor (0.40).',
+      auto_routed_reason: 'All retrieved candidate chunks scored below the relevance floor (0.40).',
       status: 'INSUFFICIENT',
       verified: false,
       body_markdown: 'No verified answer could be found in the uploaded documents for this question.',
@@ -655,7 +655,7 @@ Sources: Delaware_Veil_Piercing_Precedents, Page 1; Delaware_Veil_Piercing_Prece
         layer1_deterministic_citations: {
           passed: false,
           extracted_citations: [],
-          failure_reason: 'Self-RAG relevance floor filter discarded all candidate chunks (< 0.40). Fail-closed fallback triggered.'
+          failure_reason: 'The relevance floor discarded all candidate chunks (< 0.40). Fail-closed fallback triggered.'
         },
         layer1b_body_length: {
           passed: false,
@@ -671,19 +671,19 @@ Sources: Delaware_Veil_Piercing_Precedents, Page 1; Delaware_Veil_Piercing_Prece
         retry_attempted: false
       },
       stepper_messages: {
-        retrieve: 'Evaluated 5 cases in legal_cases collection; top candidate scored 0.16.',
-        grade: '4 of 4 retrieved passages fell below Self-RAG relevance floor (0.40); insufficient_cases = True.',
+        retrieve: 'Ranked 5 indexed cases; top candidate scored 0.16.',
+        grade: '4 of 4 retrieved passages fell below the relevance floor (0.40); insufficient_cases = True.',
         verify: 'Fail-closed safety triggered: returning exact contract fallback string (§ INSUFFICIENT).'
       },
       latency_ms: 680,
       timestamp: '2026-10-11T08:17:00Z',
       contract_spec: {
         llm_model: 'qwen2.5:7b-instruct',
-        embedding_model: 'BAAI/bge-m3',
-        chroma_collections: ['legal_cases', 'legal_chunks'],
+        retrieval_method: 'Legal-concept/hash vector plus BM25',
+        index_sections: ['cases', 'page_chunks'],
         chunk_parameters: { target_words: 200, overlap_words: 25 },
         routing: { ambiguity_threshold: 0.1, relevance_floor: 0.4 },
-        reranker_enabled: false
+        phrase_match_boost_enabled: false
       }
     }
   }

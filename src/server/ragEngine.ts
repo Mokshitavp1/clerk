@@ -32,7 +32,6 @@ export const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1
   ''
 );
 export const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:7b-instruct';
-export const OLLAMA_EMBED_MODEL = process.env.OLLAMA_EMBED_MODEL || 'BAAI/bge-m3';
 
 export const OLLAMA_SUMMARY_TIMEOUT_MS =
   Number(process.env.OLLAMA_SUMMARY_TIMEOUT_SECONDS || 60) * 1000;
@@ -46,13 +45,33 @@ export const OLLAMA_RETRY_QUERY_TIMEOUT_MS = 45 * 1000; // 45s bounded retry gen
 export const OLLAMA_RETRY_VERIFIER_TIMEOUT_MS = 30 * 1000; // 30s bounded retry verifier timeout
 export const TOTAL_BUDGET_CAP_MS = 300 * 1000; // 300s total cap
 
-const DATA_DIR = path.resolve(process.cwd(), 'data', 'chroma_db');
+const DATA_DIR = path.resolve(process.cwd(), 'data', 'index');
 const STORE_PATH = path.join(DATA_DIR, 'collections.json');
+const LEGACY_STORE_PATH = path.resolve(process.cwd(), 'data', 'chroma_db', 'collections.json');
 
-interface PersistedChromaStore {
-  legal_cases: Array<LegalCaseRecord & { embedding?: number[] }>;
-  legal_chunks: Array<LegalChunkRecord & { embedding?: number[] }>;
-  reranker_enabled: boolean;
+type StoredCaseRecord = LegalCaseRecord & {
+  concept_vector?: number[];
+  embedding?: number[];
+};
+
+type StoredChunkRecord = LegalChunkRecord & {
+  concept_vector?: number[];
+  embedding?: number[];
+};
+
+interface PersistedIndexStore {
+  cases: StoredCaseRecord[];
+  chunks: StoredChunkRecord[];
+  phrase_match_boost_enabled: boolean;
+}
+
+interface PersistedStoreInput {
+  cases?: StoredCaseRecord[];
+  chunks?: StoredChunkRecord[];
+  phrase_match_boost_enabled?: boolean;
+  legal_cases?: StoredCaseRecord[];
+  legal_chunks?: StoredChunkRecord[];
+  reranker_enabled?: boolean;
 }
 
 /**
@@ -247,6 +266,12 @@ const STOPWORDS = new Set([
   'or', 'under', 'regarding', 'about', 'can', 'may', 'shall', 'will', 'would', 'should', 'could',
 ]);
 
+const NAMED_TERM_STOPWORDS = new Set([
+  'Act', 'Can', 'Compare', 'Could', 'Did', 'Does', 'Explain', 'How', 'Is', 'May', 'Please', 'Section',
+  'Should', 'Tell', 'The', 'What', 'When', 'Where', 'Which', 'Who', 'Why', 'Will', 'Would',
+  'Under',
+]);
+
 export function tokenize(text: string): string[] {
   return text
     .toLowerCase()
@@ -255,7 +280,32 @@ export function tokenize(text: string): string[] {
     .filter((t) => t.length > 1 && !STOPWORDS.has(t));
 }
 
-export function computeLocalSemanticVector(text: string): number[] {
+function hasUnmatchedNamedTerm(query: string, corpusText: string): boolean {
+  const namedTerms = query.match(/\b(?:[A-Z]{2,}|[A-Z][a-z]{2,})\b/g) ?? [];
+  const corpusTokens = new Set(tokenize(corpusText));
+  return namedTerms.some(
+    (term) => !NAMED_TERM_STOPWORDS.has(term) && !corpusTokens.has(term.toLowerCase())
+  );
+}
+
+function hasSufficientQueryCoverage(query: string, document: string): boolean {
+  const queryTerms = [...new Set(tokenize(query))];
+  if (queryTerms.length === 0) return false;
+
+  const documentTokens = new Set(tokenize(document));
+  const coveredTerms = queryTerms.filter((term) => {
+    if (documentTokens.has(term)) return true;
+    return [...documentTokens].some(
+      (documentTerm) =>
+        documentTerm.length >= 4 &&
+        term.length >= 4 &&
+        (documentTerm.startsWith(term.slice(0, 5)) || term.startsWith(documentTerm.slice(0, 5)))
+    );
+  });
+  return coveredTerms.length / queryTerms.length >= 0.7;
+}
+
+export function computeLegalConceptVector(text: string): number[] {
   const tokens = tokenize(text);
   const tokenSet = new Set(tokens);
   const freq: Record<string, number> = {};
@@ -421,29 +471,68 @@ async function generateCaseSummary(
 }
 
 export class ClerkRAGEngine {
-  private store: PersistedChromaStore;
+  private store: PersistedIndexStore;
 
   constructor() {
     this.store = this.loadOrInitializeStore();
   }
 
-  private loadOrInitializeStore(): PersistedChromaStore {
-    try {
-      if (fs.existsSync(STORE_PATH)) {
-        const raw = fs.readFileSync(STORE_PATH, 'utf-8');
-        const parsed = JSON.parse(raw) as PersistedChromaStore;
-        if (Array.isArray(parsed.legal_cases) && Array.isArray(parsed.legal_chunks)) {
-          return parsed;
-        }
+  private loadOrInitializeStore(): PersistedIndexStore {
+    const sourcePath = fs.existsSync(STORE_PATH)
+      ? STORE_PATH
+      : fs.existsSync(LEGACY_STORE_PATH)
+        ? LEGACY_STORE_PATH
+        : null;
+
+    if (sourcePath) {
+      let parsed: PersistedStoreInput;
+      try {
+        parsed = JSON.parse(fs.readFileSync(sourcePath, 'utf-8')) as PersistedStoreInput;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`Failed to read local index at ${sourcePath}: ${detail}`);
       }
-    } catch {
-      // Re-initialize below
+
+      const sourceCases = parsed.cases ?? parsed.legal_cases;
+      const sourceChunks = parsed.chunks ?? parsed.legal_chunks;
+      if (!Array.isArray(sourceCases) || !Array.isArray(sourceChunks)) {
+        throw new Error(`Unsupported local index format at ${sourcePath}.`);
+      }
+
+      const migratedStore: PersistedIndexStore = {
+        cases: sourceCases.map((record) => {
+          const { embedding, ...rest } = record;
+          return { ...rest, concept_vector: record.concept_vector ?? embedding };
+        }),
+        chunks: sourceChunks.map((record) => {
+          const { embedding, ...rest } = record;
+          return { ...rest, concept_vector: record.concept_vector ?? embedding };
+        }),
+        phrase_match_boost_enabled:
+          parsed.phrase_match_boost_enabled ??
+          parsed.reranker_enabled ??
+          (process.env.CLERK_ENABLE_PHRASE_MATCH_BOOST === '1' ||
+            process.env.CLERK_ENABLE_RERANK === '1'),
+      };
+
+      const needsMigration =
+        sourcePath !== STORE_PATH ||
+        parsed.cases === undefined ||
+        parsed.chunks === undefined ||
+        parsed.reranker_enabled !== undefined ||
+        sourceCases.some((record) => 'embedding' in record);
+      if (needsMigration) {
+        this.saveStore(migratedStore);
+      }
+      return migratedStore;
     }
 
-    const initialStore: PersistedChromaStore = {
-      legal_cases: [],
-      legal_chunks: [],
-      reranker_enabled: process.env.CLERK_ENABLE_RERANK === '1',
+    const initialStore: PersistedIndexStore = {
+      cases: [],
+      chunks: [],
+      phrase_match_boost_enabled:
+        process.env.CLERK_ENABLE_PHRASE_MATCH_BOOST === '1' ||
+        process.env.CLERK_ENABLE_RERANK === '1',
     };
 
     for (const doc of LANDMARK_LEGAL_DOCUMENTS) {
@@ -459,7 +548,7 @@ export class ClerkRAGEngine {
           .slice(0, 420) || caseName;
 
       const fullCaseText = `${caseName} ${page1Summary} ${doc.pages.map((p) => p.text).join(' ')}`;
-      initialStore.legal_cases.push({
+      initialStore.cases.push({
         case_name: caseName,
         file_name: doc.file_name,
         page_count: doc.pages.length,
@@ -467,13 +556,13 @@ export class ClerkRAGEngine {
         summary: page1Summary,
         summary_mode: 'extractive_fallback',
         indexed_at: new Date().toISOString(),
-        embedding: computeLocalSemanticVector(fullCaseText),
+        concept_vector: computeLegalConceptVector(fullCaseText),
       });
 
       for (const ch of chunks) {
-        initialStore.legal_chunks.push({
+        initialStore.chunks.push({
           ...ch,
-          embedding: computeLocalSemanticVector(`${ch.case_name} ${ch.text}`),
+          concept_vector: computeLegalConceptVector(`${ch.case_name} ${ch.text}`),
         });
       }
     }
@@ -482,41 +571,41 @@ export class ClerkRAGEngine {
     return initialStore;
   }
 
-  private saveStore(storeToSave: PersistedChromaStore = this.store): void {
+  private saveStore(storeToSave: PersistedIndexStore = this.store): void {
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
       fs.writeFileSync(STORE_PATH, JSON.stringify(storeToSave, null, 2), 'utf-8');
     } catch (err) {
-      console.error('Failed to persist Chroma store:', err);
+      console.error('Failed to persist local index:', err);
     }
   }
 
   public getStatus() {
     return {
-      cases: this.store.legal_cases.map(({ embedding, ...rest }) => rest),
-      total_cases: this.store.legal_cases.length,
-      total_chunks: this.store.legal_chunks.length,
-      reranker_enabled: this.store.reranker_enabled,
+      cases: this.store.cases.map(({ concept_vector, embedding, ...rest }) => rest),
+      total_cases: this.store.cases.length,
+      total_chunks: this.store.chunks.length,
+      phrase_match_boost_enabled: this.store.phrase_match_boost_enabled,
       contract_spec: {
         llm_model: OLLAMA_MODEL,
-        embedding_model: OLLAMA_EMBED_MODEL,
-        chroma_collections: ['legal_cases', 'legal_chunks'],
+        retrieval_method: 'Legal-concept/hash vector plus BM25',
+        index_sections: ['cases', 'page_chunks'],
         chunk_parameters: { target_words: TARGET_WORDS, overlap_words: OVERLAP_WORDS },
         routing: { ambiguity_threshold: AMBIGUITY_THRESHOLD, relevance_floor: RELEVANCE_FLOOR },
-        reranker_enabled: this.store.reranker_enabled,
+        phrase_match_boost_enabled: this.store.phrase_match_boost_enabled,
         ollama_base_url: OLLAMA_BASE_URL,
       },
     };
   }
 
   public getCaseChunks(caseName: string): LegalChunkRecord[] {
-    return this.store.legal_chunks
+    return this.store.chunks
       .filter((c) => c.case_name === caseName)
-      .map(({ embedding, ...rest }) => rest);
+      .map(({ concept_vector, embedding, ...rest }) => rest);
   }
 
-  public setReranker(enabled: boolean) {
-    this.store.reranker_enabled = enabled;
+  public setPhraseMatchBoost(enabled: boolean) {
+    this.store.phrase_match_boost_enabled = enabled;
     this.saveStore();
     return this.getStatus();
   }
@@ -537,11 +626,11 @@ export class ClerkRAGEngine {
       const chunks = chunkDocumentPages(caseName, validPages);
       const { summary, mode } = await generateCaseSummary(caseName, validPages);
 
-      this.store.legal_cases = this.store.legal_cases.filter((c) => c.case_name !== caseName);
-      this.store.legal_chunks = this.store.legal_chunks.filter((c) => c.case_name !== caseName);
+      this.store.cases = this.store.cases.filter((c) => c.case_name !== caseName);
+      this.store.chunks = this.store.chunks.filter((c) => c.case_name !== caseName);
 
       const fullCaseText = `${caseName} ${summary} ${validPages.map((p) => p.text).join(' ')}`;
-      const caseRecord: LegalCaseRecord & { embedding: number[] } = {
+      const caseRecord: StoredCaseRecord = {
         case_name: caseName,
         file_name: doc.file_name,
         page_count: validPages.length,
@@ -549,71 +638,75 @@ export class ClerkRAGEngine {
         summary,
         summary_mode: mode,
         indexed_at: new Date().toISOString(),
-        embedding: computeLocalSemanticVector(fullCaseText),
+        concept_vector: computeLegalConceptVector(fullCaseText),
       };
 
-      this.store.legal_cases.push(caseRecord);
+      this.store.cases.push(caseRecord);
 
       for (const ch of chunks) {
-        this.store.legal_chunks.push({
+        this.store.chunks.push({
           ...ch,
-          embedding: computeLocalSemanticVector(`${ch.case_name} ${ch.text}`),
+          concept_vector: computeLegalConceptVector(`${ch.case_name} ${ch.text}`),
         });
       }
 
-      const { embedding, ...cleanRecord } = caseRecord;
+      const { concept_vector, embedding, ...cleanRecord } = caseRecord;
       indexedCases.push(cleanRecord);
     }
 
     this.saveStore();
     return {
       indexed_cases: indexedCases,
-      total_cases: this.store.legal_cases.length,
-      total_chunks: this.store.legal_chunks.length,
+      total_cases: this.store.cases.length,
+      total_chunks: this.store.chunks.length,
     };
   }
 
   public deleteCase(caseName: string) {
-    this.store.legal_cases = this.store.legal_cases.filter((c) => c.case_name !== caseName);
-    this.store.legal_chunks = this.store.legal_chunks.filter((c) => c.case_name !== caseName);
+    this.store.cases = this.store.cases.filter((c) => c.case_name !== caseName);
+    this.store.chunks = this.store.chunks.filter((c) => c.case_name !== caseName);
     this.saveStore();
     return this.getStatus();
   }
 
   public clearAllCases() {
-    this.store.legal_cases = [];
-    this.store.legal_chunks = [];
+    this.store.cases = [];
+    this.store.chunks = [];
     this.saveStore();
     return this.getStatus();
   }
 
   public async restoreDefaultDossier() {
-    this.store.legal_cases = [];
-    this.store.legal_chunks = [];
+    this.store.cases = [];
+    this.store.chunks = [];
     await this.ingestDocuments(LANDMARK_LEGAL_DOCUMENTS);
     return this.getStatus();
   }
 
   // Stage 1: Case Shortlist Retrieval (FR-2.1)
   private retrieveStage1Cases(query: string): ScoredCaseCandidate[] {
-    if (this.store.legal_cases.length === 0) return [];
+    if (this.store.cases.length === 0) return [];
 
-    const queryVec = computeLocalSemanticVector(query);
-    const caseCorpusTexts = this.store.legal_cases.map((c) => {
-      const caseChunksText = this.store.legal_chunks
+    const queryVec = computeLegalConceptVector(query);
+    const caseCorpusTexts = this.store.cases.map((c) => {
+      const caseChunksText = this.store.chunks
         .filter((ch) => ch.case_name === c.case_name)
         .map((ch) => ch.text)
         .join(' ');
       return `${c.case_name.replace(/_/g, ' ')} ${c.summary} ${caseChunksText}`;
     });
 
+    if (hasUnmatchedNamedTerm(query, caseCorpusTexts.join(' '))) return [];
+
     const bm25Scores = computeBM25Scores(query, caseCorpusTexts);
 
-    const candidates: ScoredCaseCandidate[] = this.store.legal_cases.map((c, idx) => {
-      const caseVec = c.embedding || computeLocalSemanticVector(caseCorpusTexts[idx]);
+    const candidates: ScoredCaseCandidate[] = this.store.cases.map((c, idx) => {
+      const caseVec = c.concept_vector || computeLegalConceptVector(caseCorpusTexts[idx]);
       const dense = Number(cosineSimilarity(queryVec, caseVec).toFixed(2));
       const bm25 = Number(bm25Scores[idx].toFixed(2));
-      const hybrid = Number((0.55 * dense + 0.45 * bm25).toFixed(2));
+      const hybrid = hasSufficientQueryCoverage(query, caseCorpusTexts[idx])
+        ? Number((0.55 * dense + 0.45 * bm25).toFixed(2))
+        : 0;
       return {
         case_name: c.case_name,
         summary: c.summary,
@@ -626,7 +719,7 @@ export class ClerkRAGEngine {
     return candidates.sort((a, b) => b.hybrid_score - a.hybrid_score);
   }
 
-  // Stage 2: Chunk Retrieval & Self-RAG Grading (FR-2.2, FR-2.4)
+  // Stage 2: Chunk Retrieval & Relevance Filtering (FR-2.2, FR-2.4)
   private retrieveStage2Chunks(
     query: string,
     targetCaseNames: string[],
@@ -636,7 +729,7 @@ export class ClerkRAGEngine {
     selectedChunks: ScoredChunkCandidate[];
     droppedCount: number;
   } {
-    const candidateChunks = this.store.legal_chunks.filter((ch) =>
+    const candidateChunks = this.store.chunks.filter((ch) =>
       targetCaseNames.includes(ch.case_name)
     );
 
@@ -644,20 +737,20 @@ export class ClerkRAGEngine {
       return { allScoredChunks: [], selectedChunks: [], droppedCount: 0 };
     }
 
-    const queryVec = computeLocalSemanticVector(query);
+    const queryVec = computeLegalConceptVector(query);
     const chunkTexts = candidateChunks.map(
       (ch) => `${ch.case_name.replace(/_/g, ' ')} ${ch.text}`
     );
     const bm25Scores = computeBM25Scores(query, chunkTexts);
 
     const scored: ScoredChunkCandidate[] = candidateChunks.map((ch, idx) => {
-      const vec = ch.embedding || computeLocalSemanticVector(chunkTexts[idx]);
+      const vec = ch.concept_vector || computeLegalConceptVector(chunkTexts[idx]);
       const dense = Number(cosineSimilarity(queryVec, vec).toFixed(2));
       const bm25 = Number(bm25Scores[idx].toFixed(2));
       let relevance = Number((0.52 * dense + 0.48 * bm25).toFixed(2));
 
-      let rerankScore: number | undefined;
-      if (this.store.reranker_enabled) {
+      let phraseBoostScore: number | undefined;
+      if (this.store.phrase_match_boost_enabled) {
         const qLower = query.toLowerCase();
         const tLower = ch.text.toLowerCase();
         const exactPhraseBoost =
@@ -667,8 +760,8 @@ export class ClerkRAGEngine {
           (qLower.includes('earnest money') && tLower.includes('earnest money'))
             ? 0.08
             : 0.02;
-        rerankScore = Number(Math.min(0.99, relevance + exactPhraseBoost).toFixed(2));
-        relevance = rerankScore;
+        phraseBoostScore = Number(Math.min(0.99, relevance + exactPhraseBoost).toFixed(2));
+        relevance = phraseBoostScore;
       }
 
       const passedFloor = relevance >= RELEVANCE_FLOOR;
@@ -682,7 +775,7 @@ export class ClerkRAGEngine {
         word_count: ch.word_count,
         dense_score: dense,
         bm25_score: bm25,
-        rerank_score: rerankScore,
+        phrase_boost_score: phraseBoostScore,
         relevance_score: relevance,
         passed_floor: passedFloor,
         selected_for_context: false,
@@ -933,7 +1026,7 @@ ${contextFormatted}`;
 
     const ollamaResponse = await callLocalOllamaGenerate({
       prompt,
-      system: `You are Clerk (${OLLAMA_MODEL}), an on-premise, hallucination-resistant Legal Retrieval Assistant.`,
+      system: `You are Clerk (${OLLAMA_MODEL}), a legal research assistant. Use only the retrieved excerpts and say when they do not support an answer.`,
       timeoutMs: queryTimeout,
     });
 
@@ -1004,7 +1097,7 @@ ${contextFormatted}`;
             passed: false,
             extracted_citations: [],
             failure_reason:
-              'All candidate chunks fell below Self-RAG relevance_floor (0.40). insufficient_cases = True.',
+              'All candidate chunks fell below the relevance floor (0.40). insufficient_cases = True.',
           },
           layer1b_body_length: {
             passed: false,
@@ -1021,8 +1114,8 @@ ${contextFormatted}`;
           retry_attempted: false,
         },
         stepper_messages: {
-          retrieve: `Evaluated ${stage1Shortlist.length} cases in legal_cases; top candidate scored ${stage1Shortlist[0]?.hybrid_score.toFixed(2) ?? '0.00'}.`,
-          grade: `${stage2Empty.droppedCount} retrieved passages fell below relevance floor (${RELEVANCE_FLOOR}); insufficient_cases = True.`,
+          retrieve: `Ranked ${stage1Shortlist.length} indexed cases; top candidate scored ${stage1Shortlist[0]?.hybrid_score.toFixed(2) ?? '0.00'}.`,
+          grade: `${stage2Empty.droppedCount} retrieved passages fell below the relevance floor (${RELEVANCE_FLOOR}); insufficient_cases = True.`,
           verify: 'Fail-closed safety contract enforced: returning § INSUFFICIENT fallback.',
         },
         latency_ms: Date.now() - startTime,
@@ -1103,14 +1196,14 @@ ${contextFormatted}`;
             layer1_deterministic_citations: {
               passed: false,
               extracted_citations: [],
-              failure_reason: 'All retrieved chunks fell below 0.40 relevance floor.',
+              failure_reason: 'All retrieved chunks fell below the 0.40 relevance floor.',
             },
             layer1b_body_length: { passed: false, word_count: 0, min_required: BODY_MIN_WORDS },
             layer2_llm_groundedness: {
               passed: false,
               supported_claims: [],
               unsupported_claims: [],
-              reasoning: 'No chunks passed Self-RAG grading.',
+              reasoning: 'No chunks passed the relevance filter.',
             },
             retry_attempted: false,
           },
@@ -1184,9 +1277,9 @@ ${contextFormatted}`;
           retrieve: isAmbiguous
             ? `Competing precedents detected (Δ = ${scoreDelta.toFixed(2)} ≤ 0.10); Fast Mode restricted to top authority ${rank1.case_name}.`
             : `Shortlisted ${rank1.case_name} (${rank1.hybrid_score.toFixed(2)}) with clear dominance (Δ = ${scoreDelta.toFixed(2)} > 0.10).`,
-          grade: `${stage2.selectedChunks.length} of ${stage2.allScoredChunks.length} chunks passed Self-RAG floor (≥ 0.40); capped at Top-4.`,
+          grade: `${stage2.selectedChunks.length} of ${stage2.allScoredChunks.length} chunks passed the relevance floor (≥ 0.40); capped at Top-4.`,
           verify: verified
-            ? `Passed 3-Layer Verification (${OLLAMA_MODEL}): deterministic citation check (${detCheck.layer1.extracted_citations.length} cited), body length (${detCheck.layer1b.word_count}w ≥ 15w), and groundedness.`
+            ? `Passed 3-Layer Verification: citation matching (${detCheck.layer1.extracted_citations.length} cited), body length (${detCheck.layer1b.word_count}w ≥ 15w), and groundedness.`
             : 'Failed verification contract after bounded retry; fail-closed fallback returned.',
         },
         latency_ms: Date.now() - startTime,
@@ -1322,7 +1415,7 @@ ${contextFormatted}`;
         },
         stepper_messages: {
           retrieve: `Evaluated ${deepCases.length} shortlisted authorities in isolated Deep Thinking pipeline.`,
-          grade: `${stage2Deep.selectedChunks.length} chunks passed Self-RAG floor (≥ 0.40); capped at Top-2 per case.`,
+          grade: `${stage2Deep.selectedChunks.length} chunks passed the relevance floor (≥ 0.40); capped at Top-2 per case.`,
           verify: 'All isolated authorities failed verification; fail-closed fallback returned.',
         },
         latency_ms: Date.now() - startTime,
@@ -1368,13 +1461,13 @@ ${contextFormatted}`;
           passed: true,
           supported_claims: allSupportedClaims.slice(0, 6),
           unsupported_claims: [],
-          reasoning: `Per-case isolated generation and verification (${OLLAMA_MODEL}) succeeded across ${verifiedSections.length} of ${deepCases.length} shortlisted authorities without precedent blending.`,
+          reasoning: `Per-case isolated generation and verification succeeded across ${verifiedSections.length} of ${deepCases.length} shortlisted authorities without precedent blending.`,
         },
         retry_attempted: anyRetryAttempted,
       },
       stepper_messages: {
         retrieve: `Isolated ${deepCases.length} shortlisted authorities (${deepCaseNames.join(', ')}) for multi-case comparison.`,
-        grade: `${stage2Deep.selectedChunks.length} passages passed Self-RAG floor (≥ 0.40); ${stage2Deep.droppedCount} dropped; capped at Top-2 per case.`,
+        grade: `${stage2Deep.selectedChunks.length} passages passed the relevance floor (≥ 0.40); ${stage2Deep.droppedCount} dropped; capped at Top-2 per case.`,
         verify: `Verified ${verifiedSections.length}/${deepCases.length} isolated case syntheses across Layer 1 citations, Layer 1b length (${combinedWords}w), and Layer 2 groundedness.`,
       },
       latency_ms: Date.now() - startTime,

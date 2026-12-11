@@ -39,7 +39,7 @@ const PRESET_QUERIES: Array<{ label: string; query: string; suggestedMode: Retri
 export default function App() {
   const [cases, setCases] = useState<LegalCaseRecord[]>([]);
   const [totalChunks, setTotalChunks] = useState<number>(0);
-  const [rerankerEnabled, setRerankerEnabled] = useState<boolean>(false);
+  const [phraseMatchBoostEnabled, setPhraseMatchBoostEnabled] = useState<boolean>(false);
   const [ollamaHealth, setOllamaHealth] = useState<OllamaHealthStatus | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
@@ -64,7 +64,7 @@ export default function App() {
           setCases(data.cases);
         }
         setTotalChunks(data.total_chunks || 0);
-        setRerankerEnabled(Boolean(data.reranker_enabled));
+        setPhraseMatchBoostEnabled(Boolean(data.phrase_match_boost_enabled));
         if (data.ollama) {
           setOllamaHealth(data.ollama);
         }
@@ -183,15 +183,15 @@ export default function App() {
     }
   };
 
-  const handleToggleReranker = async () => {
+  const handleTogglePhraseMatchBoost = async () => {
     try {
-      const res = await fetch('/api/reranker', {
+      const res = await fetch('/api/phrase-boost', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !rerankerEnabled }),
+        body: JSON.stringify({ enabled: !phraseMatchBoostEnabled }),
       });
       const data = await res.json();
-      setRerankerEnabled(Boolean(data.reranker_enabled));
+      setPhraseMatchBoostEnabled(Boolean(data.phrase_match_boost_enabled));
     } catch (err) {
       console.error(err);
     }
@@ -203,8 +203,8 @@ export default function App() {
       <TopNavBar
         totalCases={cases.length}
         totalChunks={totalChunks}
-        rerankerEnabled={rerankerEnabled}
-        onToggleReranker={handleToggleReranker}
+        phraseMatchBoostEnabled={phraseMatchBoostEnabled}
+        onTogglePhraseMatchBoost={handleTogglePhraseMatchBoost}
         onOpenContractModal={() => setShowContractModal(true)}
       />
 
@@ -353,7 +353,7 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <Database className="w-5 h-5 text-[#AB886D]" />
                 <h3 className="font-serif-editorial font-bold text-[20px] text-[#342219]">
-                  Clerk Verification &amp; ChromaDB Contract Specification
+                  Clerk verification and retrieval details
                 </h3>
               </div>
               <button
@@ -407,12 +407,12 @@ export default function App() {
                     llm_model: ollamaHealth?.target_model || 'qwen2.5:7b-instruct',
                     ollama_base_url: ollamaHealth?.base_url || 'http://127.0.0.1:11434',
                     ollama_daemon_connected: Boolean(ollamaHealth?.connected),
-                    embedding_model: 'BAAI/bge-m3',
-                    chroma_collections: ['legal_cases', 'legal_chunks'],
+                    retrieval_method: 'Legal-concept/hash vector plus BM25',
+                    index_sections: ['cases', 'page_chunks'],
                     active_persistence: {
                       cases_count: cases.length,
                       chunks_count: totalChunks,
-                      reranker_enabled: rerankerEnabled,
+                      phrase_match_boost_enabled: phraseMatchBoostEnabled,
                     },
                     chunk_parameters: { target_words: 200, overlap_words: 25 },
                     routing: { ambiguity_threshold: 0.1, relevance_floor: 0.4 },

@@ -4,16 +4,16 @@ import { Scale, SlidersHorizontal } from 'lucide-react';
 interface TopNavBarProps {
   totalCases: number;
   totalChunks: number;
-  rerankerEnabled: boolean;
-  onToggleReranker: () => void;
+  phraseMatchBoostEnabled: boolean;
+  onTogglePhraseMatchBoost: () => void;
   onOpenContractModal: () => void;
 }
 
 export const TopNavBar: React.FC<TopNavBarProps> = ({
   totalCases,
   totalChunks,
-  rerankerEnabled,
-  onToggleReranker,
+  phraseMatchBoostEnabled,
+  onTogglePhraseMatchBoost,
   onOpenContractModal,
 }) => {
   return (
@@ -35,7 +35,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
         <button
           type="button"
           onClick={onOpenContractModal}
-          title="Inspect ChromaDB Collections & Verification Contract"
+          title="Inspect the local index and verification contract"
           className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded border border-[#493628]/15 bg-[#F1EEE9]/70 hover:bg-[#E4E0E1] transition-colors text-[#493628] font-mono-tech text-[10px] font-medium uppercase tracking-[0.08em] cursor-pointer whitespace-nowrap"
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[#AB886D]" />
@@ -45,27 +45,27 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
           <SlidersHorizontal className="w-3 h-3 text-[#806C5D] ml-0.5" />
         </button>
 
-        {/* Optional Cross-Encoder Reranker Toggle (CLERK_ENABLE_RERANK) */}
+        {/* Optional phrase-match score boost */}
         <button
           type="button"
-          onClick={onToggleReranker}
-          title="Toggle BAAI/bge-reranker-v2-m3 cross-encoder reranking"
+          onClick={onTogglePhraseMatchBoost}
+          title="Toggle phrase-match score boost"
           className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono-tech text-[10px] font-medium uppercase tracking-[0.07em] transition-colors cursor-pointer whitespace-nowrap ${
-            rerankerEnabled
+            phraseMatchBoostEnabled
               ? 'bg-[#493628] text-[#FDFBF8] border-[#342219]'
               : 'bg-[#FDFBF8] text-[#806C5D] border-[#493628]/18 hover:border-[#493628]/40'
           }`}
         >
-          <span>RERANKER: {rerankerEnabled ? 'ON' : 'OFF'}</span>
+          <span>PHRASE BOOST: {phraseMatchBoostEnabled ? 'ON' : 'OFF'}</span>
         </button>
 
-        {/* System Health / Local Private Pill matching screenshot & PRD */}
+        {/* The Express server binds locally; Ollama may use another configured endpoint. */}
         <div
           className="flex items-center gap-2 px-3 py-1 rounded-full bg-[#EBF0E8] border border-[#4A6741]/30 text-[#4A6741] font-mono-tech text-[10px] font-semibold uppercase tracking-[0.08em] whitespace-nowrap"
-          title="On-Premise Sovereign Execution — System Ready"
+          title="Clerk binds to localhost; Ollama uses the configured OLLAMA_BASE_URL"
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[#4A6741]" />
-          <span>LOCAL / PRIVATE</span>
+          <span>LOCAL SERVER</span>
         </div>
       </div>
     </header>

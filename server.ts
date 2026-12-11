@@ -12,7 +12,7 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
 
-  // GET /api/status — Returns current ChromaDB index status, local Ollama health, dossier cases, and seed history
+  // GET /api/status — Returns local index status, Ollama health, dossier cases, and seed history
   app.get('/api/status', async (_req, res) => {
     try {
       const status = clerkRagEngine.getStatus();
@@ -53,7 +53,7 @@ async function startServer() {
     }
   });
 
-  // POST /api/ingest — Indexes or atomically replaces (replace_case) legal PDFs into legal_cases & legal_chunks
+  // POST /api/ingest — Indexes or atomically replaces legal PDFs in the local case index
   app.post('/api/ingest', async (req, res) => {
     try {
       const documents = (req.body?.documents || []) as LegalDocumentInput[];
@@ -74,7 +74,7 @@ async function startServer() {
     }
   });
 
-  // DELETE /api/cases/:caseName — Removes a case from ChromaDB collections
+  // DELETE /api/cases/:caseName — Removes a case from the local index
   app.delete('/api/cases/:caseName', (req, res) => {
     try {
       const status = clerkRagEngine.deleteCase(req.params.caseName);
@@ -110,20 +110,22 @@ async function startServer() {
     }
   });
 
-  // POST /api/reranker — Toggles BAAI/bge-reranker-v2-m3 cross-encoder reranking
-  app.post('/api/reranker', (req, res) => {
+  // The legacy endpoint remains available for clients using the old route.
+  const setPhraseMatchBoost = (req: express.Request, res: express.Response) => {
     try {
       const enabled = Boolean(req.body?.enabled);
-      const status = clerkRagEngine.setReranker(enabled);
+      const status = clerkRagEngine.setPhraseMatchBoost(enabled);
       res.json(status);
     } catch (error) {
       res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to toggle reranker',
+        error: error instanceof Error ? error.message : 'Failed to toggle phrase-match boost',
       });
     }
-  });
+  };
+  app.post('/api/phrase-boost', setPhraseMatchBoost);
+  app.post('/api/reranker', setPhraseMatchBoost);
 
-  // POST /api/query — Executes 2-stage hybrid retrieval, Self-RAG grading, and 3-layer verification
+  // POST /api/query — Executes 2-stage hybrid retrieval, relevance filtering, and 3-layer verification
   app.post('/api/query', async (req, res) => {
     try {
       const query = String(req.body?.query || '').trim();
@@ -158,7 +160,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, '127.0.0.1', () => {
     console.log(`Clerk Legal Retrieval Assistant server listening on http://localhost:${PORT}`);
   });
 }

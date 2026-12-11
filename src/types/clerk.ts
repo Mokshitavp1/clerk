@@ -48,7 +48,7 @@ export interface ScoredChunkCandidate {
   word_count: number;
   dense_score: number;
   bm25_score: number;
-  rerank_score?: number;
+  phrase_boost_score?: number;
   relevance_score: number;
   passed_floor: boolean; // >= 0.40 relevance_floor
   selected_for_context: boolean; // Top-4 in Fast, Top-2 per case in Deep
@@ -127,11 +127,11 @@ export interface QueryExecutionResponse {
   timestamp: string;
   contract_spec: {
     llm_model: string;
-    embedding_model: string;
-    chroma_collections: string[];
+    retrieval_method: string;
+    index_sections: string[];
     chunk_parameters: { target_words: number; overlap_words: number };
     routing: { ambiguity_threshold: number; relevance_floor: number };
-    reranker_enabled: boolean;
+    phrase_match_boost_enabled: boolean;
     ollama_base_url?: string;
     ollama_connected?: boolean;
   };

@@ -14,8 +14,8 @@ import {
 
 export const CONTRACT_SPEC = {
   llm_model: 'qwen2.5:7b-instruct',
-  embedding_model: 'BAAI/bge-m3',
-  chroma_collections: ['legal_cases', 'legal_chunks'] as const,
+  retrieval_method: 'Legal-concept cluster plus lexical BM25',
+  index_sections: ['cases', 'page_chunks'] as const,
   chunk_parameters: { target_words: 200, overlap_words: 25 },
   routing: { ambiguity_threshold: 0.1, relevance_floor: 0.4 },
   body_min_words: 15,
@@ -30,7 +30,7 @@ const STOP_WORDS = new Set([
   'can', 'may', 'shall', 'will', 'would', 'should', 'could', 'about', 'into'
 ]);
 
-// Legal concept synonym clusters to emulate dense BAAI/bge-m3 semantic similarity alongside lexical BM25
+// Legal-concept clusters supplement the lexical BM25 score.
 const SEMANTIC_CLUSTERS: string[][] = [
   ['liquidated', 'damages', 'penalty', 'section', '74', '73', 'forfeiture', 'earnest', 'compensation', 'breach', 'pre-estimate', 'contract', 'ongc', 'kailash', 'fateh', 'saw', 'pipes', 'dda'],
   ['veil', 'piercing', 'pierce', 'delaware', 'undercapitalization', 'undercapitalized', 'alter', 'ego', 'corporate', 'insolvency', 'siphoning', 'formalities', 'facade', 'injustice', 'fraud', 'netjets', 'wallace'],
@@ -104,13 +104,13 @@ export function buildExtractiveFallbackSummary(pages: PageContent[]): string {
 }
 
 /**
- * Compute BM25 + Dense Semantic Similarity score in [0, 1]
+ * Compute concept-cluster and BM25 similarity scores in [0, 1].
  */
 export function computeHybridSimilarity(
   query: string,
   targetText: string,
-  enableRerank = false
-): { dense_score: number; bm25_score: number; rerank_score?: number; final_score: number } {
+  enablePhraseBoost = false
+): { dense_score: number; bm25_score: number; phrase_boost_score?: number; final_score: number } {
   const qTokens = tokenize(query);
   const tTokens = tokenize(targetText);
 
@@ -170,35 +170,34 @@ export function computeHybridSimilarity(
   const bm25Score = Number(Math.min(0.96, Math.max(0.04, bm25Norm)).toFixed(2));
   let finalScore = Number((denseScore * 0.6 + bm25Score * 0.4).toFixed(2));
 
-  let rerankScore: number | undefined;
-  if (enableRerank) {
-    // Cross-encoder BAAI/bge-reranker-v2-m3 boost for exact phrase / statutory section alignment
+  let phraseBoostScore: number | undefined;
+  if (enablePhraseBoost) {
     const exactPhraseBonus = targetText.toLowerCase().includes(query.toLowerCase().slice(0, 18)) ? 0.05 : 0.02;
-    rerankScore = Number(Math.min(0.99, finalScore + exactPhraseBonus).toFixed(2));
-    finalScore = rerankScore;
+    phraseBoostScore = Number(Math.min(0.99, finalScore + exactPhraseBonus).toFixed(2));
+    finalScore = phraseBoostScore;
   }
 
   return {
     dense_score: denseScore,
     bm25_score: bm25Score,
-    rerank_score: rerankScore,
+    phrase_boost_score: phraseBoostScore,
     final_score: finalScore
   };
 }
 
 /**
- * FR-2.1: Stage 1 Case Shortlist Retrieval against `legal_cases` collection
+ * FR-2.1: Stage 1 case shortlist retrieval against the local case index.
  */
 export function runStage1CaseShortlist(
   query: string,
   cases: LegalCaseRecord[],
-  enableRerank = false
+  enablePhraseBoost = false
 ): Stage1ShortlistItem[] {
   const items: Stage1ShortlistItem[] = cases.map((c) => {
     const compositeCaseText = `${c.case_name.replace(/_/g, ' ')} ${c.display_title} ${c.citation} ${c.summary} ${c.pages
       .map((p) => p.text)
       .join(' ')}`;
-    const scores = computeHybridSimilarity(query, compositeCaseText, enableRerank);
+    const scores = computeHybridSimilarity(query, compositeCaseText, enablePhraseBoost);
     return {
       case_name: c.case_name,
       display_title: c.display_title,
@@ -267,7 +266,7 @@ export function evaluateAmbiguity(shortlist: Stage1ShortlistItem[]): AmbiguityWa
 }
 
 /**
- * FR-2.2 & FR-2.4: Stage 2 Chunk Retrieval, Self-RAG Relevance Floor Filter (>= 0.40),
+ * FR-2.2 & FR-2.4: Stage 2 Chunk Retrieval, Relevance Floor Filter (>= 0.40),
  * and Per-Mode Chunk Capping (Top-4 for Fast; Top-2 per case for Deep Thinking)
  */
 export function runStage2ChunkRetrieval(
@@ -275,7 +274,7 @@ export function runStage2ChunkRetrieval(
   targetCaseNames: string[],
   allChunks: LegalChunkRecord[],
   executedMode: 'FAST' | 'DEEP THINKING',
-  enableRerank = false
+  enablePhraseBoost = false
 ): {
   gradedChunks: Stage2GradedChunk[];
   selectedChunks: Stage2GradedChunk[];
@@ -289,7 +288,7 @@ export function runStage2ChunkRetrieval(
     const scores = computeHybridSimilarity(
       query,
       `${chunk.case_name.replace(/_/g, ' ')} ${chunk.text}`,
-      enableRerank
+      enablePhraseBoost
     );
     const passedFloor = scores.final_score >= floor;
     return {
@@ -301,7 +300,7 @@ export function runStage2ChunkRetrieval(
       word_count: chunk.word_count,
       dense_score: scores.dense_score,
       bm25_score: scores.bm25_score,
-      rerank_score: scores.rerank_score,
+      phrase_boost_score: scores.phrase_boost_score,
       final_score: scores.final_score,
       passed_floor: passedFloor,
       selected_for_prompt: false

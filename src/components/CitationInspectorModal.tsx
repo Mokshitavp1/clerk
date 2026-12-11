@@ -48,7 +48,7 @@ export const CitationInspectorModal: React.FC<CitationInspectorModalProps> = ({
                 {caseName.replace(/_/g, ' ')}
               </h3>
               <p className="font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[#D6C0B3]">
-                CHROMADB COLLECTION: legal_chunks &middot; SLIDING WINDOW (200 WORDS, 25 OVERLAP)
+                INDEXED PAGE CHUNKS &middot; SLIDING WINDOW (200 WORDS, 25 OVERLAP)
               </p>
             </div>
           </div>
@@ -65,7 +65,7 @@ export const CitationInspectorModal: React.FC<CitationInspectorModalProps> = ({
         <div className="p-6 overflow-y-auto space-y-4 flex-1 bg-[#F1EEE9]">
           {loading ? (
             <p className="font-serif-editorial italic text-center py-8 text-[#806C5D]">
-              Loading indexed chunks from ChromaDB...
+              Loading indexed page chunks...
             </p>
           ) : chunks.length === 0 ? (
             <p className="font-serif-editorial italic text-center py-8 text-[#806C5D]">

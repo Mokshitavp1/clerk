@@ -1,5 +1,5 @@
 {
   "name": "Clerk — Legal Retrieval Assistant",
-  "description": "High-assurance, hallucination-resistant legal RAG workspace and grounded memorandum synthesizer with 3-layer citation verification.",
+  "description": "Local-first legal research assistant for a curated case corpus, with retrieval gates and case-and-page citation verification.",
   "requestFramePermissions": []
 }

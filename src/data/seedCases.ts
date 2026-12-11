@@ -273,7 +273,7 @@ Sources: NY_CPLR_214a_Medical_Malpractice, Page 1; NY_CPLR_214a_Medical_Malpract
       retry_count: 0,
       total_verification_ms: 420
     },
-    reranker_enabled: false,
+    phrase_match_boost_enabled: false,
     latency_ms: 1180,
     timestamp: '2026-10-11T08:10:00Z'
   },
@@ -501,7 +501,7 @@ Sources: Kailash_Nath_Associates_2015, Page 1; Kailash_Nath_Associates_2015, Pag
       retry_count: 0,
       total_verification_ms: 680
     },
-    reranker_enabled: false,
+    phrase_match_boost_enabled: false,
     latency_ms: 1940,
     timestamp: '2026-10-11T08:12:00Z'
   },
@@ -631,7 +631,7 @@ Sources: NetJets_vs_LHC_Delaware_Veil, Page 1; NetJets_vs_LHC_Delaware_Veil, Pag
       retry_count: 0,
       total_verification_ms: 390
     },
-    reranker_enabled: false,
+    phrase_match_boost_enabled: false,
     latency_ms: 1120,
     timestamp: '2026-10-11T08:14:00Z'
   },
@@ -640,7 +640,7 @@ Sources: NetJets_vs_LHC_Delaware_Veil, Page 1; NetJets_vs_LHC_Delaware_Veil, Pag
     query: 'Standard for Chevron agency deference following Loper Bright Enterprises v. Raimondo',
     requested_mode: 'AUTO',
     executed_mode: 'FAST',
-    auto_routing_reason: 'All candidate cases scored below the 0.40 Self-RAG relevance floor.',
+    auto_routing_reason: 'All candidate cases scored below the 0.40 relevance floor.',
     ambiguity: {
       detected: false,
       competing_cases: [],
@@ -684,7 +684,7 @@ Sources: NetJets_vs_LHC_Delaware_Veil, Page 1; NetJets_vs_LHC_Delaware_Veil, Pag
         passed: false,
         has_sources_line: false,
         cited_pairs: [],
-        details: 'Self-RAG Grader rejected all candidate chunks (max score 0.17 < 0.40 relevance floor). Fail-closed fallback triggered.'
+        details: 'Relevance filter rejected all candidate chunks (max score 0.17 < 0.40 floor). Fail-closed fallback triggered.'
       },
       layer1b_body_length: {
         passed: false,
@@ -695,12 +695,12 @@ Sources: NetJets_vs_LHC_Delaware_Veil, Page 1; NetJets_vs_LHC_Delaware_Veil, Pag
         passed: false,
         supported_claims: [],
         unsupported_claims: [],
-        reasoning: 'No chunks passed the 0.40 Self-RAG relevance floor; system failed closed per FR-2.4 and FR-3.4.'
+        reasoning: 'No chunks passed the 0.40 relevance floor; system failed closed per FR-2.4 and FR-3.4.'
       },
       retry_count: 0,
       total_verification_ms: 95
     },
-    reranker_enabled: false,
+    phrase_match_boost_enabled: false,
     latency_ms: 340,
     timestamp: '2026-10-11T08:15:00Z'
   }

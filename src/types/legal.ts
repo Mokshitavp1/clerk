@@ -49,7 +49,7 @@ export interface Stage2GradedChunk {
   word_count: number;
   dense_score: number;
   bm25_score: number;
-  rerank_score?: number;
+  phrase_boost_score?: number;
   final_score: number;
   passed_floor: boolean; // >= 0.40 relevance_floor (FR-2.4)
   selected_for_prompt: boolean; // Top-4 in Fast, Top-2 per case in Deep
@@ -129,7 +129,7 @@ export interface QueryExecutionResponse {
   dropped_below_floor_count: number;
   verification_audit: VerificationAudit;
   per_case_results?: PerCaseIsolationResult[];
-  reranker_enabled: boolean;
+  phrase_match_boost_enabled: boolean;
   latency_ms: number;
   timestamp: string;
 }

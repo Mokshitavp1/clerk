@@ -87,7 +87,7 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
       setIndexProgress({
         current: stagedFiles.length,
         total: stagedFiles.length,
-        statusText: 'Chunking (200w / 25w overlap) & indexing in ChromaDB...',
+        statusText: 'Chunking (200w / 25w overlap) & indexing locally...',
       });
 
       const res = await fetch('/api/ingest', {
@@ -106,7 +106,7 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
       setIndexProgress({
         current: stagedFiles.length,
         total: stagedFiles.length,
-        statusText: `Indexed ${parsedDocs.length} authority file(s) into ChromaDB.`,
+        statusText: `Indexed ${parsedDocs.length} authority file(s) locally.`,
       });
       setTimeout(() => setIndexProgress(null), 2500);
     } catch (err) {
@@ -194,7 +194,7 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
         {stagedFiles.length > 0 && (
           <div className="mt-3.5 bg-[#342219]/60 border border-[#AB886D]/40 rounded-lg p-3">
             <div className="flex items-center justify-between text-[10px] font-mono-tech uppercase tracking-[0.08em] text-[#D6C0B3] mb-2">
-              <span>STAGED FOR CHROMADB ({stagedFiles.length})</span>
+              <span>STAGED FOR INDEXING ({stagedFiles.length})</span>
               <button
                 type="button"
                 onClick={() => setStagedFiles([])}

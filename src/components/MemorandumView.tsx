@@ -175,10 +175,10 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
 
   const currentCaption = isLoading
     ? activeStep === 1
-      ? 'Stage 1 & 2: Querying ChromaDB legal_cases & legal_chunks (Dense BAAI/bge-m3 + BM25)...'
+      ? 'Stage 1 & 2: Ranking indexed cases and page chunks (legal-concept/hash vector + BM25)...'
       : activeStep === 2
-      ? 'Self-RAG Grading: Filtering passages against relevance_floor >= 0.40 and capping chunks...'
-      : '3-Layer Verifier: Validating deterministic citations, body word length (>=15w), and LLM groundedness...'
+      ? 'Passage relevance filtering: Applying the 0.40 floor and chunk limits...'
+      : '3-Layer Verifier: Checking citation matches, body length (>=15w), and groundedness...'
     : response?.stepper_messages.verify;
 
   return (
@@ -427,7 +427,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
                     <p className="text-[13px] text-[#806C5D]">
                       Clerk enforces a strict fail-closed verification contract (FR-3.4). Claims
                       lacking deterministic `(Case_Name, Page X)` metadata or falling below the{' '}
-                      <code className="font-mono-tech">0.40</code> Self-RAG relevance floor are
+                      <code className="font-mono-tech">0.40</code> relevance floor are
                       withheld from synthesis.
                     </p>
                   </div>
@@ -467,7 +467,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
             </div>
           )}
 
-          {/* 3-Layer Verification & Self-RAG Audit Drawer Toggle */}
+          {/* 3-Layer Verification & Retrieval Audit Drawer Toggle */}
           <div className="mt-5 pt-3 border-t border-[#493628]/10">
             <button
               type="button"
@@ -477,7 +477,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
               <span className="flex items-center gap-2">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#AB886D]" />
                 <span>
-                  3-LAYER VERIFICATION &amp; SELF-RAG PIPELINE AUDIT (
+                  3-LAYER VERIFICATION &amp; RETRIEVAL AUDIT (
                   {response.stage2_chunks.filter((c) => c.selected_for_context).length} CHUNKS USED
                   &middot; {response.dropped_below_floor_count} DROPPED &lt; 0.40)
                 </span>
@@ -571,7 +571,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="p-3 rounded-lg bg-[#F1EEE9]/50 border border-[#493628]/12">
                     <p className="font-mono-tech text-[10px] font-semibold uppercase tracking-[0.07em] text-[#493628] mb-2">
-                      STAGE 1: legal_cases SHORTLIST
+                      STAGE 1: CASE SHORTLIST
                     </p>
                     <div className="space-y-1.5">
                       {response.stage1_shortlist.map((c, i) => (
@@ -593,7 +593,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
 
                   <div className="p-3 rounded-lg bg-[#F1EEE9]/50 border border-[#493628]/12">
                     <p className="font-mono-tech text-[10px] font-semibold uppercase tracking-[0.07em] text-[#493628] mb-2">
-                      STAGE 2: legal_chunks SELF-RAG GRADING (FLOOR &ge; 0.40)
+                      STAGE 2: PAGE-CHUNK RELEVANCE GRADING (FLOOR &ge; 0.40)
                     </p>
                     <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                       {response.stage2_chunks.map((ch) => (
