@@ -445,8 +445,7 @@ export function runDeterministicLayer1Verification(
 }
 
 /**
- * Deterministic Grounded Synthesis fallback when Gemini API key is not configured or times out
- * Guarantees 100% adherence to FR-3.1, FR-3.2, FR-3.5
+ * Builds a deterministic grounded synthesis from the selected chunks.
  */
 export function buildDeterministicGroundedSynthesis(
   query: string,
