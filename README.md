@@ -1,20 +1,68 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Clerk — Legal Retrieval Assistant
 
-# Run and deploy your AI Studio app
+Clerk is a local legal research workspace for indexing case documents, retrieving relevant passages, and drafting citation-grounded legal memoranda. It supports PDF uploads, FAST and DEEP THINKING retrieval modes, citation inspection, and a sample landmark-case dossier.
 
-This contains everything you need to run your app locally.
+## Requirements
 
-View your app in AI Studio: https://ai.studio/apps/39966297-9eda-4917-8f07-d7fa0e65ef1a
+- [Bun](https://bun.sh/) (or Node.js with npm)
+- [Ollama](https://ollama.com/) for local model-assisted synthesis and verification (optional; the app can fall back to extractive synthesis)
 
-## Run Locally
+## Run locally
 
-**Prerequisites:**  Node.js
+1. Install dependencies with Bun:
 
+   ```sh
+   bun install
+   ```
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+   Or use npm:
+
+   ```sh
+   npm install
+   ```
+
+2. (Optional) Start Ollama and download the default model:
+
+   ```sh
+   ollama serve
+   ollama pull qwen2.5:7b-instruct
+   ```
+
+   If Ollama uses a different address or model, configure it with the environment variables below.
+
+3. Start the app with the package manager you used:
+
+   ```sh
+   bun run dev
+   ```
+
+   Or, with npm:
+
+   ```sh
+   npm run dev
+   ```
+
+   Open [http://localhost:3000](http://localhost:3000). Upload PDFs from the dossier sidebar or load the sample cases to get started. The local index is persisted in `data/chroma_db/collections.json`.
+
+## Configuration
+
+The app reads optional settings from the environment (a `.env` file is supported):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama server URL |
+| `OLLAMA_MODEL` | `qwen2.5:7b-instruct` | Model used for synthesis and verification |
+| `OLLAMA_SUMMARY_TIMEOUT_SECONDS` | `60` | Summary generation timeout |
+| `OLLAMA_QUERY_TIMEOUT_SECONDS` | `120` | Query generation timeout |
+| `OLLAMA_VERIFIER_TIMEOUT_SECONDS` | `120` | Verification timeout |
+| `CLERK_ENABLE_RERANK` | `0` | Set to `1` to enable reranking on startup |
+
+## Other commands
+
+```sh
+bun run build    # Build the frontend
+bun run preview  # Preview the Vite production build
+bun run lint     # Type-check the project
+```
+
+The server listens on port `3000`. To serve the built frontend through the app server, build first and start with `NODE_ENV=production`.
