@@ -6,6 +6,8 @@ interface TopNavBarProps {
   totalChunks: number;
   phraseMatchBoostEnabled: boolean;
   onTogglePhraseMatchBoost: () => void;
+  extractiveOnly: boolean;
+  onToggleExtractiveOnly: () => void;
   onOpenContractModal: () => void;
 }
 
@@ -14,6 +16,8 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   totalChunks,
   phraseMatchBoostEnabled,
   onTogglePhraseMatchBoost,
+  extractiveOnly,
+  onToggleExtractiveOnly,
   onOpenContractModal,
 }) => {
   return (
@@ -43,6 +47,20 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
             {totalCases} {totalCases === 1 ? 'CASE' : 'CASES'} ACTIVE ({totalChunks} CHUNKS)
           </span>
           <SlidersHorizontal className="w-3 h-3 text-[#806C5D] ml-0.5" />
+        </button>
+
+        {/* Instant Extractive-Only Mode (Zero LLM load) */}
+        <button
+          type="button"
+          onClick={onToggleExtractiveOnly}
+          title="Bypass Ollama and return instant (~6ms) verified extractive excerpts"
+          className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono-tech text-[10px] font-medium uppercase tracking-[0.07em] transition-colors cursor-pointer whitespace-nowrap ${
+            extractiveOnly
+              ? 'bg-[#4A6741] text-[#FDFBF8] border-[#3B5234]'
+              : 'bg-[#FDFBF8] text-[#806C5D] border-[#493628]/18 hover:border-[#493628]/40'
+          }`}
+        >
+          <span>INSTANT (NO LLM): {extractiveOnly ? 'ON' : 'OFF'}</span>
         </button>
 
         {/* Optional phrase-match score boost */}
