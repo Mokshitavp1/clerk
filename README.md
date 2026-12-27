@@ -16,9 +16,10 @@ A plausible answer is not enough for legal research. Clerk's default behavior is
 flowchart TD
     PDF[PDF upload] --> PARSE[Browser PDF.js text extraction]
     PARSE --> CHUNK[Page-aware chunks<br/>200 words, 25-word overlap]
-    CHUNK --> STORE[(Local JSON index)]
+    CHUNK -->     STORE[(Matter-specific local JSON index)]
 
     Q[Question] --> NAMED{Named terms and<br/>query coverage match?}
+    WS[Selected matter workspace] --> NAMED
     STORE --> NAMED
     NAMED -- No --> NO[INSUFFICIENT<br/>No verified answer]
     NAMED -- Yes --> CASES[Stage 1: rank cases<br/>concept/hash vector + BM25]
@@ -40,9 +41,13 @@ flowchart TD
 
 ### Retrieval
 
-The server stores page-aware chunks and case records in the runtime-generated `data/index/collections.json`. Retrieval uses a project-defined legal-concept/hash vectorizer and BM25: case ranking weights them 55%/45%, and chunk ranking weights them 52%/48%. This is in-process scoring, not a call to a hosted embedding service.
+The Sample Dossier stores page-aware chunks and case records in the runtime-generated `data/index/collections.json`; named matters use separate files under `data/index/workspaces/`. Retrieval uses a project-defined legal-concept/hash vectorizer and BM25: case ranking weights them 55%/45%, and chunk ranking weights them 52%/48%. This is in-process scoring, not a call to a hosted embedding service.
 
 Before generation, Clerk rejects unmatched capitalized names and requires at least 70% of meaningful query terms to overlap each candidate case. Case and chunk results also need to meet the 0.40 relevance floor. FAST selects up to four chunks from the leading case. DEEP THINKING considers up to three cases, with up to two chunks per case. AUTO selects DEEP THINKING when a second case meets the floor and scores within 0.10 of the leading case. The optional **Phrase Boost** control applies a small query-sensitive score adjustment, with a larger boost for a handful of exact phrase matches; it is not a separate reranking model.
+
+### Matter workspaces and query progress
+
+The **Sample Dossier** is a separate reference workspace. Create a named matter before uploading client documents; each matter has its own persisted index under `data/index/workspaces/`, and retrieval is limited to the selected matter. Query history is saved in browser `localStorage` under a workspace-specific key. Queries stream actual retrieval/grade/verification stage changes over SSE and forward model output tokens while generation is in progress; streamed text is explicitly marked unverified until final checks finish.
 
 ### Generation and verification
 
@@ -52,7 +57,8 @@ The verifier checks:
 
 1. **Citation validity:** every `Case_Name, Page X` pair in the required `Sources:` footer must match a chunk retrieved for that answer.
 2. **Minimum body length:** at least 15 words before the sources footer.
-3. **Groundedness:** Ollama judges support against retrieved excerpts; the fallback checks token overlap for every substantive sentence.
+3. **Critical legal details:** numeric values, dates, and `§` references in the answer must occur in retrieved text. A matching claim cannot silently drop an explicit source negation.
+4. **Groundedness:** Ollama judges support against retrieved excerpts; the fallback checks token overlap for every substantive sentence.
 
 Clerk retries a failed draft once when its time budget allows. FAST returns the no-answer text when the final answer fails. DEEP THINKING returns only case sections that passed, and refuses if none pass. The citation check confirms that a page reference exists in the retrieved context; it does not verify the underlying source document or legal proposition.
 
@@ -87,7 +93,7 @@ The default dossier contains five embedded text records from `src/server/seedCor
 - `Delaware_Veil_Piercing_Precedents`
 - `NY_CPLR_214a_Medical_Malpractice`
 
-The corpus mixes Indian Section 74 materials with Delaware corporate-law and New York medical-malpractice materials. The latter are retained as additional sample domains for testing retrieval boundaries; this is not a comprehensive or independently validated legal database. Users can add PDFs through the app.
+The corpus mixes Indian Section 74 materials with Delaware corporate-law and New York medical-malpractice materials. The latter are retained as additional sample domains for testing retrieval boundaries; this is not a comprehensive or independently validated legal database. Upload client PDFs only after creating or selecting a matter workspace.
 
 ## Tech stack
 
@@ -97,17 +103,17 @@ The corpus mixes Indian Section 74 materials with Delaware corporate-law and New
 | PDF text extraction | PDF.js in the browser |
 | API/server | Express and TypeScript via `tsx` |
 | Retrieval | In-process legal-concept/hash vectorizer and BM25 |
-| Persistence | Local JSON index at `data/index/collections.json` |
+| Persistence | Local JSON indexes per matter under `data/index/workspaces/`; browser-local query history |
 | Generation and groundedness | Optional Ollama model; extractive and token-overlap fallbacks |
 | Fonts | Locally served Inter, Source Serif 4, and IBM Plex Mono assets |
 
 ## Known limitations
 
 - The bundled corpus is small and consists of embedded sample text. Results are limited to the currently indexed documents.
-- PDF.js extracts embedded text; there is no OCR path for scanned or image-only pages.
+- PDF.js extracts embedded text; scanned or image-only PDFs use the optional local Docling sidecar. The index stores extracted text, not original PDF binaries, so the citation inspector previews page chunks rather than rendering the original PDF.
 - Retrieval and fallback groundedness are heuristics. Neither the verifier nor the smoke suite is a substitute for legal review.
 - Latency depends on the configured model and hardware. One Ollama-backed query took about 133 seconds; the current evaluation run used the faster extractive fallback.
-- The server binds to `127.0.0.1:3000` and has no authentication. The local index is plain JSON. Ollama defaults to loopback, but `OLLAMA_BASE_URL` can point elsewhere; in that case, query context and document text sent to Ollama will reach that configured endpoint.
+- The server binds to `127.0.0.1:3000` and has no authentication. Matter isolation prevents accidental cross-matter retrieval, but is not an access-control boundary between operating-system users. The local index is plain JSON. Ollama defaults to loopback, but `OLLAMA_BASE_URL` can point elsewhere; in that case, query context and document text sent to Ollama will reach that configured endpoint.
 - Local font assets remove the app's runtime external font request, but installing dependencies or downloading an Ollama model may require network access.
 
 ## Running locally
@@ -164,13 +170,13 @@ For production serving through Express, run `npm run build`, set `NODE_ENV=produ
 
 ## Build notes
 
-The persisted index is generated at `data/index/collections.json` and ignored by Git; the bundled seed records remain in source. If that new path does not exist, startup imports a legacy `data/chroma_db/collections.json` store and converts its old field names. Font files and their licenses are included under `public/fonts/`.
+The Sample Dossier index is generated at `data/index/collections.json`; matter indexes and the workspace registry are generated under `data/index/workspaces/` and `data/index/workspaces.json`. These runtime files are ignored by Git; the bundled seed records remain in source. If the Sample Dossier path does not exist, startup imports a legacy `data/chroma_db/collections.json` store and converts its old field names. Font files and their licenses are included under `public/fonts/`.
 
 ## Roadmap
 
-1. Reduce Ollama query latency; the current evidence is one 133-second model-backed query.
+1. Reduce local-model query latency; the current evidence is one 133-second model-backed query.
 2. Build a larger, independently reviewed, claim-level evaluation set.
-3. Add OCR support for scanned PDFs.
+3. Preserve source PDFs for original-page rendering in the citation inspector.
 4. Expand the corpus with traceable source documents and explicit jurisdiction boundaries.
 
 ## Acknowledgements

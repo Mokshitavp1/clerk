@@ -3,3 +3,5 @@ uvicorn>=0.32.0
 python-multipart>=0.0.12
 docling>=2.15.0
 sentence-transformers>=3.3.0
+llama-cpp-python>=0.3.0
+huggingface-hub>=0.26.0
