@@ -7,3 +7,5 @@ coverage/
 .env*
 !.env.example
 data/index/collections.json
+data/index/workspaces.json
+data/index/workspaces/
