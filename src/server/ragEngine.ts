@@ -34,16 +34,20 @@ export const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1
 export const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:7b-instruct';
 
 export const OLLAMA_SUMMARY_TIMEOUT_MS =
-  Number(process.env.OLLAMA_SUMMARY_TIMEOUT_SECONDS || 60) * 1000;
+  Number(process.env.OLLAMA_SUMMARY_TIMEOUT_SECONDS || 30) * 1000;
 export const OLLAMA_QUERY_TIMEOUT_MS =
-  Number(process.env.OLLAMA_QUERY_TIMEOUT_SECONDS || 120) * 1000;
+  Number(process.env.OLLAMA_QUERY_TIMEOUT_SECONDS || 40) * 1000;
 export const OLLAMA_VERIFIER_TIMEOUT_MS =
-  Number(process.env.OLLAMA_VERIFIER_TIMEOUT_SECONDS || 120) * 1000;
+  Number(process.env.OLLAMA_VERIFIER_TIMEOUT_SECONDS || 20) * 1000;
+export const LLM_VERIFIER_ENABLED = process.env.CLERK_ENABLE_LLM_VERIFIER === '1';
+export const PYTHON_SIDECAR_URL = (
+  process.env.PYTHON_SIDECAR_URL || 'http://127.0.0.1:8001'
+).replace(/\/$/, '');
 
 // PRD Section 7.1 Retry & Total Budget Constants
-export const OLLAMA_RETRY_QUERY_TIMEOUT_MS = 45 * 1000; // 45s bounded retry generation timeout
-export const OLLAMA_RETRY_VERIFIER_TIMEOUT_MS = 30 * 1000; // 30s bounded retry verifier timeout
-export const TOTAL_BUDGET_CAP_MS = 300 * 1000; // 300s total cap
+export const OLLAMA_RETRY_QUERY_TIMEOUT_MS = 20 * 1000; // 20s bounded retry generation timeout
+export const OLLAMA_RETRY_VERIFIER_TIMEOUT_MS = 15 * 1000; // 15s bounded retry verifier timeout
+export const TOTAL_BUDGET_CAP_MS = 50 * 1000; // 50s total cap so queries stay under 1 minute
 
 const DATA_DIR = path.resolve(process.cwd(), 'data', 'index');
 const STORE_PATH = path.join(DATA_DIR, 'collections.json');
@@ -51,11 +55,13 @@ const LEGACY_STORE_PATH = path.resolve(process.cwd(), 'data', 'chroma_db', 'coll
 
 type StoredCaseRecord = LegalCaseRecord & {
   concept_vector?: number[];
+  neural_embedding?: number[];
   embedding?: number[];
 };
 
 type StoredChunkRecord = LegalChunkRecord & {
   concept_vector?: number[];
+  neural_embedding?: number[];
   embedding?: number[];
 };
 
@@ -100,11 +106,12 @@ export async function checkOllamaHealth(): Promise<OllamaHealthStatus> {
 
     const data = (await res.json()) as { models?: Array<{ name: string }> };
     const installed = (data.models || []).map((m) => m.name);
-    const modelAvailable = installed.some(
-      (name) =>
-        name === OLLAMA_MODEL ||
-        name.startsWith(OLLAMA_MODEL.split(':')[0])
-    );
+    const modelAvailable = installed.some((name) => {
+      if (name === OLLAMA_MODEL) return true;
+      // Match implicit ':latest' tag only when target model omits an explicit tag
+      if (!OLLAMA_MODEL.includes(':') && name === `${OLLAMA_MODEL}:latest`) return true;
+      return false;
+    });
 
     return {
       connected: true,
@@ -146,8 +153,11 @@ async function callLocalOllamaGenerate(params: {
       model: OLLAMA_MODEL,
       prompt: params.prompt,
       stream: false,
+      keep_alive: '2m',
       options: {
         temperature: 0.1,
+        num_predict: 260,
+        num_ctx: 2048,
       },
     };
 
@@ -187,7 +197,7 @@ export function sanitizeCaseName(fileName: string): string {
   );
 }
 
-// FR-1.2: Hierarchical sliding window chunker (target_words = 200, overlap_words = 25) preserving 1-indexed page numbers
+// FR-1.2: Clause/paragraph-aware sliding window chunker (target_words = 200, overlap_words = 25) preserving 1-indexed page numbers
 export function chunkDocumentPages(
   caseName: string,
   pages: Array<{ page_number: number; text: string }>
@@ -197,41 +207,65 @@ export function chunkDocumentPages(
 
   for (const page of pages) {
     const pageNum = Math.max(1, Math.floor(page.page_number));
-    const words = page.text
-      .replace(/\s+/g, ' ')
-      .trim()
-      .split(' ')
+    const paragraphs = page.text
+      .split(/\n{2,}|(?=\n(?:Section|Article|Clause|Rule|HEADNOTE|HOLDING|\d+\.)\s)/i)
+      .map((p) => p.replace(/\s+/g, ' ').trim())
       .filter(Boolean);
 
-    if (words.length === 0) continue;
-
-    if (words.length <= TARGET_WORDS) {
-      chunks.push({
-        chunk_id: `${caseName}_p${pageNum}_c0`,
-        case_name: caseName,
-        page_number: pageNum,
-        chunk_index: 0,
-        text: words.join(' '),
-        word_count: words.length,
-      });
-      continue;
-    }
+    if (paragraphs.length === 0) continue;
 
     let chunkIdx = 0;
-    for (let start = 0; start < words.length; start += stride) {
-      const slice = words.slice(start, start + TARGET_WORDS);
-      if (slice.length === 0) break;
+    let bufferWords: string[] = [];
+
+    const flushBuffer = () => {
+      if (bufferWords.length === 0) return;
       chunks.push({
         chunk_id: `${caseName}_p${pageNum}_c${chunkIdx}`,
         case_name: caseName,
         page_number: pageNum,
         chunk_index: chunkIdx,
-        text: slice.join(' '),
-        word_count: slice.length,
+        text: bufferWords.join(' '),
+        word_count: bufferWords.length,
       });
       chunkIdx++;
-      if (start + TARGET_WORDS >= words.length) break;
+    };
+
+    for (const para of paragraphs) {
+      const paraWords = para.split(' ').filter(Boolean);
+      if (paraWords.length === 0) continue;
+
+      if (bufferWords.length > 0 && bufferWords.length + paraWords.length > TARGET_WORDS) {
+        flushBuffer();
+        bufferWords = bufferWords.slice(-OVERLAP_WORDS);
+      }
+
+      if (paraWords.length <= TARGET_WORDS) {
+        if (bufferWords.length + paraWords.length <= TARGET_WORDS) {
+          bufferWords.push(...paraWords);
+          continue;
+        }
+      }
+
+      // Single paragraph exceeds TARGET_WORDS: combine with overlap and slide
+      const combined = [...bufferWords, ...paraWords];
+      bufferWords = [];
+      for (let start = 0; start < combined.length; start += stride) {
+        const slice = combined.slice(start, start + TARGET_WORDS);
+        if (slice.length === 0) break;
+        chunks.push({
+          chunk_id: `${caseName}_p${pageNum}_c${chunkIdx}`,
+          case_name: caseName,
+          page_number: pageNum,
+          chunk_index: chunkIdx,
+          text: slice.join(' '),
+          word_count: slice.length,
+        });
+        chunkIdx++;
+        if (start + TARGET_WORDS >= combined.length) break;
+      }
     }
+
+    flushBuffer();
   }
 
   return chunks;
@@ -264,12 +298,15 @@ const STOPWORDS = new Set([
   'as', 'be', 'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did',
   'what', 'when', 'where', 'how', 'why', 'who', 'whom', 'this', 'that', 'these', 'those', 'it', 'its',
   'or', 'under', 'regarding', 'about', 'can', 'may', 'shall', 'will', 'would', 'should', 'could',
+  'compare', 'contrast', 'versus', 'vs', 'between',
 ]);
 
 const NAMED_TERM_STOPWORDS = new Set([
-  'Act', 'Can', 'Compare', 'Could', 'Did', 'Does', 'Explain', 'How', 'Is', 'May', 'Please', 'Section',
-  'Should', 'Tell', 'The', 'What', 'When', 'Where', 'Which', 'Who', 'Why', 'Will', 'Would',
-  'Under',
+  'Act', 'Article', 'Can', 'Compare', 'Could', 'Court', 'Courts', 'Defendant', 'Did', 'Does',
+  'Explain', 'Friday', 'High', 'How', 'Is', 'January', 'February', 'March', 'April', 'May',
+  'June', 'July', 'August', 'September', 'October', 'November', 'December', 'Monday', 'Plaintiff',
+  'Please', 'Saturday', 'Section', 'Should', 'Sunday', 'Supreme', 'Tell', 'The', 'Thursday',
+  'Tuesday', 'Under', 'Wednesday', 'What', 'When', 'Where', 'Which', 'Who', 'Why', 'Will', 'Would',
 ]);
 
 export function tokenize(text: string): string[] {
@@ -470,19 +507,27 @@ async function generateCaseSummary(
   return { summary: extractiveFallback, mode: 'extractive_fallback' };
 }
 
+export interface ClerkRAGEngineOptions {
+  inMemory?: boolean;
+}
+
 export class ClerkRAGEngine {
   private store: PersistedIndexStore;
+  private inMemory: boolean;
 
-  constructor() {
+  constructor(options: ClerkRAGEngineOptions = {}) {
+    this.inMemory = Boolean(options.inMemory);
     this.store = this.loadOrInitializeStore();
   }
 
   private loadOrInitializeStore(): PersistedIndexStore {
-    const sourcePath = fs.existsSync(STORE_PATH)
-      ? STORE_PATH
-      : fs.existsSync(LEGACY_STORE_PATH)
-        ? LEGACY_STORE_PATH
-        : null;
+    const sourcePath = this.inMemory
+      ? null
+      : fs.existsSync(STORE_PATH)
+        ? STORE_PATH
+        : fs.existsSync(LEGACY_STORE_PATH)
+          ? LEGACY_STORE_PATH
+          : null;
 
     if (sourcePath) {
       let parsed: PersistedStoreInput;
@@ -571,18 +616,24 @@ export class ClerkRAGEngine {
     return initialStore;
   }
 
+  private writeQueue: Promise<void> = Promise.resolve();
+
   private saveStore(storeToSave: PersistedIndexStore = this.store): void {
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(STORE_PATH, JSON.stringify(storeToSave, null, 2), 'utf-8');
-    } catch (err) {
-      console.error('Failed to persist local index:', err);
-    }
+    if (this.inMemory) return;
+    const serialized = JSON.stringify(storeToSave, null, 2);
+    this.writeQueue = this.writeQueue
+      .then(async () => {
+        await fs.promises.mkdir(DATA_DIR, { recursive: true });
+        await fs.promises.writeFile(STORE_PATH, serialized, 'utf-8');
+      })
+      .catch((err) => {
+        console.error('Failed to persist local index:', err);
+      });
   }
 
   public getStatus() {
     return {
-      cases: this.store.cases.map(({ concept_vector, embedding, ...rest }) => rest),
+      cases: this.store.cases.map(({ concept_vector, neural_embedding, embedding, ...rest }) => rest),
       total_cases: this.store.cases.length,
       total_chunks: this.store.chunks.length,
       phrase_match_boost_enabled: this.store.phrase_match_boost_enabled,
@@ -593,6 +644,7 @@ export class ClerkRAGEngine {
         chunk_parameters: { target_words: TARGET_WORDS, overlap_words: OVERLAP_WORDS },
         routing: { ambiguity_threshold: AMBIGUITY_THRESHOLD, relevance_floor: RELEVANCE_FLOOR },
         phrase_match_boost_enabled: this.store.phrase_match_boost_enabled,
+        llm_verifier_enabled: LLM_VERIFIER_ENABLED,
         ollama_base_url: OLLAMA_BASE_URL,
       },
     };
@@ -601,13 +653,37 @@ export class ClerkRAGEngine {
   public getCaseChunks(caseName: string): LegalChunkRecord[] {
     return this.store.chunks
       .filter((c) => c.case_name === caseName)
-      .map(({ concept_vector, embedding, ...rest }) => rest);
+      .map(({ concept_vector, neural_embedding, embedding, ...rest }) => rest);
   }
 
   public setPhraseMatchBoost(enabled: boolean) {
     this.store.phrase_match_boost_enabled = enabled;
     this.saveStore();
     return this.getStatus();
+  }
+
+  private async embedTextsWithSidecar(texts: string[]): Promise<number[][] | null> {
+    if (this.inMemory || texts.length === 0) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(`${PYTHON_SIDECAR_URL}/embed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = (await res.json()) as { embeddings?: number[][] };
+      if (!Array.isArray(data.embeddings) || data.embeddings.length !== texts.length) {
+        return null;
+      }
+      return data.embeddings;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
   }
 
   // FR-1.5: Atomic case replacement (`replace_case`)
@@ -630,6 +706,12 @@ export class ClerkRAGEngine {
       this.store.chunks = this.store.chunks.filter((c) => c.case_name !== caseName);
 
       const fullCaseText = `${caseName} ${summary} ${validPages.map((p) => p.text).join(' ')}`;
+      const textsToEmbed = [
+        fullCaseText.slice(0, 4000),
+        ...chunks.map((ch) => `${ch.case_name} ${ch.text}`),
+      ];
+      const neuralEmbeddings = await this.embedTextsWithSidecar(textsToEmbed);
+
       const caseRecord: StoredCaseRecord = {
         case_name: caseName,
         file_name: doc.file_name,
@@ -639,18 +721,21 @@ export class ClerkRAGEngine {
         summary_mode: mode,
         indexed_at: new Date().toISOString(),
         concept_vector: computeLegalConceptVector(fullCaseText),
+        neural_embedding: neuralEmbeddings?.[0],
       };
 
       this.store.cases.push(caseRecord);
 
-      for (const ch of chunks) {
+      for (let i = 0; i < chunks.length; i++) {
+        const ch = chunks[i];
         this.store.chunks.push({
           ...ch,
           concept_vector: computeLegalConceptVector(`${ch.case_name} ${ch.text}`),
+          neural_embedding: neuralEmbeddings?.[i + 1],
         });
       }
 
-      const { concept_vector, embedding, ...cleanRecord } = caseRecord;
+      const { concept_vector, neural_embedding, embedding, ...cleanRecord } = caseRecord;
       indexedCases.push(cleanRecord);
     }
 
@@ -684,7 +769,10 @@ export class ClerkRAGEngine {
   }
 
   // Stage 1: Case Shortlist Retrieval (FR-2.1)
-  private retrieveStage1Cases(query: string): ScoredCaseCandidate[] {
+  private retrieveStage1Cases(
+    query: string,
+    queryNeuralVec?: number[] | null
+  ): ScoredCaseCandidate[] {
     if (this.store.cases.length === 0) return [];
 
     const queryVec = computeLegalConceptVector(query);
@@ -702,7 +790,15 @@ export class ClerkRAGEngine {
 
     const candidates: ScoredCaseCandidate[] = this.store.cases.map((c, idx) => {
       const caseVec = c.concept_vector || computeLegalConceptVector(caseCorpusTexts[idx]);
-      const dense = Number(cosineSimilarity(queryVec, caseVec).toFixed(2));
+      const conceptSim = cosineSimilarity(queryVec, caseVec);
+      const hasNeural =
+        Boolean(queryNeuralVec) &&
+        Array.isArray(c.neural_embedding) &&
+        c.neural_embedding.length === queryNeuralVec!.length;
+      const denseRaw = hasNeural
+        ? 0.65 * cosineSimilarity(queryNeuralVec!, c.neural_embedding!) + 0.35 * conceptSim
+        : conceptSim;
+      const dense = Number(denseRaw.toFixed(2));
       const bm25 = Number(bm25Scores[idx].toFixed(2));
       const hybrid = hasSufficientQueryCoverage(query, caseCorpusTexts[idx])
         ? Number((0.55 * dense + 0.45 * bm25).toFixed(2))
@@ -723,7 +819,8 @@ export class ClerkRAGEngine {
   private retrieveStage2Chunks(
     query: string,
     targetCaseNames: string[],
-    mode: 'FAST' | 'DEEP THINKING'
+    mode: 'FAST' | 'DEEP THINKING',
+    queryNeuralVec?: number[] | null
   ): {
     allScoredChunks: ScoredChunkCandidate[];
     selectedChunks: ScoredChunkCandidate[];
@@ -745,21 +842,31 @@ export class ClerkRAGEngine {
 
     const scored: ScoredChunkCandidate[] = candidateChunks.map((ch, idx) => {
       const vec = ch.concept_vector || computeLegalConceptVector(chunkTexts[idx]);
-      const dense = Number(cosineSimilarity(queryVec, vec).toFixed(2));
+      const conceptSim = cosineSimilarity(queryVec, vec);
+      const hasNeural =
+        Boolean(queryNeuralVec) &&
+        Array.isArray(ch.neural_embedding) &&
+        ch.neural_embedding.length === queryNeuralVec!.length;
+      const denseRaw = hasNeural
+        ? 0.65 * cosineSimilarity(queryNeuralVec!, ch.neural_embedding!) + 0.35 * conceptSim
+        : conceptSim;
+      const dense = Number(denseRaw.toFixed(2));
       const bm25 = Number(bm25Scores[idx].toFixed(2));
       let relevance = Number((0.52 * dense + 0.48 * bm25).toFixed(2));
 
       let phraseBoostScore: number | undefined;
       if (this.store.phrase_match_boost_enabled) {
-        const qLower = query.toLowerCase();
+        const qTokens = tokenize(query);
         const tLower = ch.text.toLowerCase();
-        const exactPhraseBoost =
-          (qLower.includes('section 74') && tLower.includes('section 74')) ||
-          (qLower.includes('undercapitalization') && tLower.includes('undercapitalization')) ||
-          (qLower.includes('malpractice') && tLower.includes('malpractice')) ||
-          (qLower.includes('earnest money') && tLower.includes('earnest money'))
-            ? 0.08
-            : 0.02;
+        // Boost exact 2-gram or 3-gram query phrases present verbatim in the chunk
+        let matchedBigrams = 0;
+        for (let i = 0; i < qTokens.length - 1; i++) {
+          const bigram = `${qTokens[i]} ${qTokens[i + 1]}`;
+          if (tLower.includes(bigram)) {
+            matchedBigrams++;
+          }
+        }
+        const exactPhraseBoost = matchedBigrams >= 2 ? 0.08 : matchedBigrams === 1 ? 0.05 : 0.01;
         phraseBoostScore = Number(Math.min(0.99, relevance + exactPhraseBoost).toFixed(2));
         relevance = phraseBoostScore;
       }
@@ -899,23 +1006,25 @@ export class ClerkRAGEngine {
     };
   }
 
-  // Layer 2: Local Ollama Claim Groundedness Verifier (FR-3.3 & Section 7.1 Timeout Budgets)
+  // Layer 2: Claim Groundedness Verifier (Deterministic by default for <30s latency; optional Ollama verifier via CLERK_ENABLE_LLM_VERIFIER=1)
   private async verifyLayer2Groundedness(
     query: string,
     bodyMarkdown: string,
     contextChunks: ScoredChunkCandidate[],
-    isRetry: boolean = false
+    isRetry: boolean = false,
+    extractiveOnly: boolean = false
   ): Promise<LayerVerificationReport['layer2_llm_groundedness']> {
     const contextText = contextChunks
       .map((c) => `[${c.case_name}, Page ${c.page_number}]: ${c.text}`)
       .join('\n\n');
 
-    const verifierTimeout = isRetry
-      ? OLLAMA_RETRY_VERIFIER_TIMEOUT_MS
-      : OLLAMA_VERIFIER_TIMEOUT_MS;
+    if (LLM_VERIFIER_ENABLED && !extractiveOnly) {
+      const verifierTimeout = isRetry
+        ? OLLAMA_RETRY_VERIFIER_TIMEOUT_MS
+        : OLLAMA_VERIFIER_TIMEOUT_MS;
 
-    const ollamaVerifyRaw = await callLocalOllamaGenerate({
-      prompt: `Assess whether every factual assertion in the CANDIDATE ANSWER is explicitly supported by the EXCERPTED CHUNKS.
+      const ollamaVerifyRaw = await callLocalOllamaGenerate({
+        prompt: `Assess whether every factual assertion in the CANDIDATE ANSWER is explicitly supported by the EXCERPTED CHUNKS.
 Return ONLY a valid JSON object matching this exact schema:
 {"passed": boolean, "supported_claims": ["string"], "unsupported_claims": ["string"], "reasoning": "string"}
 
@@ -926,31 +1035,32 @@ ${contextText}
 
 CANDIDATE ANSWER:
 ${bodyMarkdown}`,
-      system:
-        'You are Layer 2 of the Clerk Legal Verification Pipeline running on local Ollama. Output strictly JSON.',
-      timeoutMs: verifierTimeout,
-      jsonFormat: true,
-    });
+        system:
+          'You are Layer 2 of the Clerk Legal Verification Pipeline running on local Ollama. Output strictly JSON.',
+        timeoutMs: verifierTimeout,
+        jsonFormat: true,
+      });
 
-    if (ollamaVerifyRaw) {
-      try {
-        const parsed = JSON.parse(ollamaVerifyRaw);
-        if (typeof parsed.passed === 'boolean') {
-          return {
-            passed: parsed.passed,
-            supported_claims: Array.isArray(parsed.supported_claims)
-              ? parsed.supported_claims
-              : [],
-            unsupported_claims: Array.isArray(parsed.unsupported_claims)
-              ? parsed.unsupported_claims
-              : [],
-            reasoning:
-              parsed.reasoning ||
-              `Verified by local Ollama (${OLLAMA_MODEL}) against retrieved chunk context.`,
-          };
+      if (ollamaVerifyRaw) {
+        try {
+          const parsed = JSON.parse(ollamaVerifyRaw);
+          if (typeof parsed.passed === 'boolean') {
+            return {
+              passed: parsed.passed,
+              supported_claims: Array.isArray(parsed.supported_claims)
+                ? parsed.supported_claims
+                : [],
+              unsupported_claims: Array.isArray(parsed.unsupported_claims)
+                ? parsed.unsupported_claims
+                : [],
+              reasoning:
+                parsed.reasoning ||
+                `Verified by local Ollama (${OLLAMA_MODEL}) against retrieved chunk context.`,
+            };
+          }
+        } catch {
+          // Fall through to deterministic token-overlap claim verifier
         }
-      } catch {
-        // Fall through to deterministic token-overlap claim verifier
       }
     }
 
@@ -988,11 +1098,12 @@ ${bodyMarkdown}`,
     };
   }
 
-  // Synthesize Grounded Answer via Local Ollama (`qwen2.5:7b-instruct`) with Deterministic Local Fallback
+  // Synthesize Grounded Answer via Local Ollama (`qwen2.5:7b-instruct`) with Quote-Anchored Prompt & Extractive Fallback
   private async synthesizeFromChunks(
     query: string,
     chunks: ScoredChunkCandidate[],
-    isRetry: boolean = false
+    isRetry: boolean = false,
+    extractiveOnly: boolean = false
   ): Promise<string> {
     const contextFormatted = chunks
       .map((c) => `AUTHORITY: ${c.case_name} | PAGE: ${c.page_number}\nEXCERPT: ${c.text}`)
@@ -1002,14 +1113,15 @@ ${bodyMarkdown}`,
       new Set(chunks.map((c) => `${c.case_name}, Page ${c.page_number}`))
     ).join('; ');
 
-    const queryTimeout = isRetry ? OLLAMA_RETRY_QUERY_TIMEOUT_MS : OLLAMA_QUERY_TIMEOUT_MS;
+    if (!extractiveOnly) {
+      const queryTimeout = isRetry ? OLLAMA_RETRY_QUERY_TIMEOUT_MS : OLLAMA_QUERY_TIMEOUT_MS;
 
-    const prompt = `Synthesize a rigorous, formal legal memorandum answering the user's question ONLY using the provided EXCERPTS.
+      const prompt = `Synthesize a concise, formal legal memorandum answering the user's question ONLY using the provided EXCERPTS.
 
 STRICT CONTRACT RULES:
 1. Begin the response with "### Answer".
-2. Do NOT hallucinate any case names, page numbers, or legal holdings outside the provided EXCERPTS.
-3. The body before "Sources:" MUST be at least 35 words long and state the precise legal standard, holding, and factual context from the excerpts.
+2. Anchor every key legal point in short verbatim quotes ("...") from the EXCERPTS. Do NOT extrapolate or invent facts, rules, case names, or page numbers.
+3. The body before "Sources:" MUST be at least 35 words long and stay under 200 words.
 4. End your response on a new final line with the exact format:
 Sources: ${validSourcesList}
 ${
@@ -1024,18 +1136,19 @@ ${query}
 RETRIEVED EXCERPTS:
 ${contextFormatted}`;
 
-    const ollamaResponse = await callLocalOllamaGenerate({
-      prompt,
-      system: `You are Clerk (${OLLAMA_MODEL}), a legal research assistant. Use only the retrieved excerpts and say when they do not support an answer.`,
-      timeoutMs: queryTimeout,
-    });
+      const ollamaResponse = await callLocalOllamaGenerate({
+        prompt,
+        system: `You are Clerk (${OLLAMA_MODEL}), a legal research assistant. Use only the retrieved excerpts, quote key phrases verbatim, and say when they do not support an answer.`,
+        timeoutMs: queryTimeout,
+      });
 
-    if (ollamaResponse && ollamaResponse.length > 20) {
-      let text = ollamaResponse.trim();
-      if (!/Sources:\s*[^\n]+$/im.test(text)) {
-        text = `${text}\n\nSources: ${validSourcesList}.`;
+      if (ollamaResponse && ollamaResponse.length > 20) {
+        let text = ollamaResponse.trim();
+        if (!/Sources:\s*[^\n]+$/im.test(text)) {
+          text = `${text}\n\nSources: ${validSourcesList}.`;
+        }
+        return text;
       }
-      return text;
     }
 
     // Local Deterministic Extractive Legal Synthesis Fallback (when Ollama daemon is offline)
@@ -1065,18 +1178,27 @@ ${contextFormatted}`;
     query: string;
     mode: RetrievalMode;
     forceFast?: boolean;
+    extractiveOnly?: boolean;
   }): Promise<QueryExecutionResponse> {
     const startTime = Date.now();
-    const { query, mode, forceFast } = params;
+    const { query, mode, forceFast, extractiveOnly = false } = params;
     const queryId = `q-${Date.now()}`;
 
-    const stage1Shortlist = this.retrieveStage1Cases(query);
+    const hasAnyNeuralEmbeddings = this.store.cases.some((c) =>
+      Array.isArray(c.neural_embedding)
+    );
+    const queryNeuralVec = hasAnyNeuralEmbeddings
+      ? (await this.embedTextsWithSidecar([query]))?.[0] ?? null
+      : null;
+
+    const stage1Shortlist = this.retrieveStage1Cases(query, queryNeuralVec);
 
     if (stage1Shortlist.length === 0 || stage1Shortlist[0].hybrid_score < RELEVANCE_FLOOR) {
       const stage2Empty = this.retrieveStage2Chunks(
         query,
         stage1Shortlist.slice(0, 2).map((c) => c.case_name),
-        'FAST'
+        'FAST',
+        queryNeuralVec
       );
       return {
         query_id: queryId,
@@ -1173,7 +1295,7 @@ ${contextFormatted}`;
     // FAST MODE
     if (executedMode === 'FAST') {
       const targetCases = [rank1.case_name];
-      const stage2 = this.retrieveStage2Chunks(query, targetCases, 'FAST');
+      const stage2 = this.retrieveStage2Chunks(query, targetCases, 'FAST', queryNeuralVec);
 
       if (stage2.selectedChunks.length === 0) {
         return {
@@ -1218,28 +1340,31 @@ ${contextFormatted}`;
         };
       }
 
-      let rawDraft = await this.synthesizeFromChunks(query, stage2.selectedChunks, false);
+      let rawDraft = await this.synthesizeFromChunks(query, stage2.selectedChunks, false, extractiveOnly);
       let detCheck = this.verifyDeterministicLayers(rawDraft, stage2.selectedChunks);
       let layer2Check = await this.verifyLayer2Groundedness(
         query,
         detCheck.bodyMarkdown,
         stage2.selectedChunks,
-        false
+        false,
+        extractiveOnly
       );
       let retryAttempted = false;
 
       if (
         (!detCheck.layer1.passed || !detCheck.layer1b.passed || !layer2Check.passed) &&
+        !extractiveOnly &&
         Date.now() - startTime < TOTAL_BUDGET_CAP_MS
       ) {
         retryAttempted = true;
-        rawDraft = await this.synthesizeFromChunks(query, stage2.selectedChunks, true);
+        rawDraft = await this.synthesizeFromChunks(query, stage2.selectedChunks, true, extractiveOnly);
         detCheck = this.verifyDeterministicLayers(rawDraft, stage2.selectedChunks);
         layer2Check = await this.verifyLayer2Groundedness(
           query,
           detCheck.bodyMarkdown,
           stage2.selectedChunks,
-          true
+          true,
+          extractiveOnly
         );
       }
 
@@ -1293,7 +1418,12 @@ ${contextFormatted}`;
       .filter((c) => c.hybrid_score >= RELEVANCE_FLOOR)
       .slice(0, 3);
     const deepCaseNames = deepCases.map((c) => c.case_name);
-    const stage2Deep = this.retrieveStage2Chunks(query, deepCaseNames, 'DEEP THINKING');
+    const stage2Deep = this.retrieveStage2Chunks(
+      query,
+      deepCaseNames,
+      'DEEP THINKING',
+      queryNeuralVec
+    );
 
     const perCaseResults: PerCaseIsolationResult[] = [];
     const verifiedSections: string[] = [];
@@ -1321,27 +1451,30 @@ ${contextFormatted}`;
         continue;
       }
 
-      let rawCaseDraft = await this.synthesizeFromChunks(query, caseChunks, false);
+      let rawCaseDraft = await this.synthesizeFromChunks(query, caseChunks, false, extractiveOnly);
       let detCase = this.verifyDeterministicLayers(rawCaseDraft, caseChunks);
       let l2Case = await this.verifyLayer2Groundedness(
         query,
         detCase.bodyMarkdown,
         caseChunks,
-        false
+        false,
+        extractiveOnly
       );
 
       if (
         (!detCase.layer1.passed || !detCase.layer1b.passed || !l2Case.passed) &&
+        !extractiveOnly &&
         Date.now() - startTime < TOTAL_BUDGET_CAP_MS
       ) {
         anyRetryAttempted = true;
-        rawCaseDraft = await this.synthesizeFromChunks(query, caseChunks, true);
+        rawCaseDraft = await this.synthesizeFromChunks(query, caseChunks, true, extractiveOnly);
         detCase = this.verifyDeterministicLayers(rawCaseDraft, caseChunks);
         l2Case = await this.verifyLayer2Groundedness(
           query,
           detCase.bodyMarkdown,
           caseChunks,
-          true
+          true,
+          extractiveOnly
         );
       }
 
