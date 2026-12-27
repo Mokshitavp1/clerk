@@ -41,42 +41,66 @@ export async function parseUploadedLegalFile(file: File): Promise<LegalDocumentI
         };
       }
     } catch (err) {
-      console.warn('PDF.js extraction fallback triggered for', file.name, err);
+      console.warn('PDF.js extraction yielded no text or failed, trying Docling OCR:', err);
     }
+
+    // Fallback to local Python Docling OCR sidecar for scanned/image-only PDFs
+    try {
+      const ocrRes = await fetch('/api/parse-pdf', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/pdf',
+          'x-file-name': file.name,
+        },
+        body: file,
+      });
+      const ocrPayload = await ocrRes.json().catch(() => ({}));
+      if (ocrRes.ok && Array.isArray(ocrPayload.pages) && ocrPayload.pages.length > 0) {
+        return {
+          file_name: file.name,
+          pages: ocrPayload.pages as LegalPageInput[],
+        };
+      }
+      if (ocrPayload?.error) {
+        throw new Error(ocrPayload.error);
+      }
+    } catch (ocrErr) {
+      throw new Error(
+        ocrErr instanceof Error
+          ? ocrErr.message
+          : `No extractable text found in "${file.name}". Start the Python Docling sidecar for scanned PDFs.`
+      );
+    }
+
+    throw new Error(
+      `No extractable text found in "${file.name}". Scanned or image-only PDFs require the Docling OCR sidecar.`
+    );
   }
 
-  // Fallback for plain text or synthetic PDFs without embedded font streams
+  // Plain text / Markdown ingestion (.txt, .md)
   const rawText = await file.text();
   const cleaned = rawText
     .replace(/[^\x20-\x7E\n\r\t§]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (cleaned.length > 30) {
-    // Split into ~350-word pages preserving 1-indexed numbering
-    const words = cleaned.split(' ').filter(Boolean);
-    const pages: LegalPageInput[] = [];
-    const wordsPerPage = 350;
-    let pageNum = 1;
-    for (let i = 0; i < words.length; i += wordsPerPage) {
-      pages.push({
-        page_number: pageNum++,
-        text: words.slice(i, i + wordsPerPage).join(' '),
-      });
-    }
-    return {
-      file_name: file.name,
-      pages,
-    };
+  if (cleaned.length <= 30) {
+    throw new Error(`"${file.name}" does not contain enough readable text to index.`);
   }
 
+  // Split into ~350-word pages preserving 1-indexed numbering
+  const words = cleaned.split(' ').filter(Boolean);
+  const pages: LegalPageInput[] = [];
+  const wordsPerPage = 350;
+  let pageNum = 1;
+  for (let i = 0; i < words.length; i += wordsPerPage) {
+    pages.push({
+      page_number: pageNum++,
+      text: words.slice(i, i + wordsPerPage).join(' '),
+    });
+  }
   return {
     file_name: file.name,
-    pages: [
-      {
-        page_number: 1,
-        text: `Uploaded Legal Authority: ${file.name}. Document ingested for hierarchical chunking (200 words, 25 overlap) and citation verification.`,
-      },
-    ],
+    pages,
   };
 }
