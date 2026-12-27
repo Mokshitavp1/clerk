@@ -53,6 +53,53 @@ async function startServer() {
     }
   });
 
+  // POST /api/parse-pdf — Optional local Docling OCR fallback for scanned PDFs
+  app.post(
+    '/api/parse-pdf',
+    express.raw({ type: 'application/pdf', limit: '50mb' }),
+    async (req, res) => {
+      const sidecarUrl = (process.env.PYTHON_SIDECAR_URL || 'http://127.0.0.1:8001').replace(
+        /\/$/,
+        ''
+      );
+      const fileName = String(req.headers['x-file-name'] || 'document.pdf');
+      const pdfBuffer = req.body as Buffer;
+
+      if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
+        res.status(400).json({ error: 'Empty PDF payload.' });
+        return;
+      }
+
+      try {
+        const form = new FormData();
+        form.append('file', new Blob([new Uint8Array(pdfBuffer)], { type: 'application/pdf' }), fileName);
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 120_000);
+        const sidecarRes = await fetch(`${sidecarUrl}/parse-pdf`, {
+          method: 'POST',
+          body: form,
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        const payload = await sidecarRes.json().catch(() => ({}));
+        if (!sidecarRes.ok) {
+          res.status(sidecarRes.status).json({
+            error: payload?.detail || `Docling sidecar returned HTTP ${sidecarRes.status}`,
+          });
+          return;
+        }
+        res.json(payload);
+      } catch (error) {
+        res.status(503).json({
+          error: `Local Docling OCR sidecar unavailable at ${sidecarUrl}. Start python_sidecar/sidecar.py to parse scanned PDFs.`,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  );
+
   // POST /api/ingest — Indexes or atomically replaces legal PDFs in the local case index
   app.post('/api/ingest', async (req, res) => {
     try {
@@ -131,13 +178,14 @@ async function startServer() {
       const query = String(req.body?.query || '').trim();
       const mode = (req.body?.mode || 'FAST') as RetrievalMode;
       const forceFast = Boolean(req.body?.forceFast);
+      const extractiveOnly = Boolean(req.body?.extractiveOnly);
 
       if (!query) {
         res.status(400).json({ error: 'Please enter a legal question or fact pattern.' });
         return;
       }
 
-      const result = await clerkRagEngine.executeQuery({ query, mode, forceFast });
+      const result = await clerkRagEngine.executeQuery({ query, mode, forceFast, extractiveOnly });
       res.json(result);
     } catch (error) {
       res.status(500).json({
