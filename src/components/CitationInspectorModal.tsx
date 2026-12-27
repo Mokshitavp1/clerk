@@ -15,16 +15,25 @@ export const CitationInspectorModal: React.FC<CitationInspectorModalProps> = ({
 }) => {
   const [chunks, setChunks] = useState<LegalChunkRecord[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!caseName) return;
     setLoading(true);
+    setError(null);
     fetch(`/api/cases/${encodeURIComponent(caseName)}/chunks`)
-      .then((r) => r.json())
-      .then((data) => {
+      .then(async (r) => {
+        const data = await r.json();
+        if (!r.ok) {
+          throw new Error(data.error || `Failed to load chunks (HTTP ${r.status})`);
+        }
         setChunks(data.chunks || []);
       })
-      .catch((err) => console.error(err))
+      .catch((err) => {
+        console.error(err);
+        setChunks([]);
+        setError(err instanceof Error ? err.message : 'Failed to load chunks.');
+      })
       .finally(() => setLoading(false));
   }, [caseName]);
 
@@ -66,6 +75,10 @@ export const CitationInspectorModal: React.FC<CitationInspectorModalProps> = ({
           {loading ? (
             <p className="font-serif-editorial italic text-center py-8 text-[#806C5D]">
               Loading indexed page chunks...
+            </p>
+          ) : error ? (
+            <p className="font-serif-editorial italic text-center py-8 text-[#9B6814]">
+              {error}
             </p>
           ) : chunks.length === 0 ? (
             <p className="font-serif-editorial italic text-center py-8 text-[#806C5D]">
