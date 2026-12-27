@@ -132,6 +132,7 @@ export interface QueryExecutionResponse {
     chunk_parameters: { target_words: number; overlap_words: number };
     routing: { ambiguity_threshold: number; relevance_floor: number };
     phrase_match_boost_enabled: boolean;
+    llm_verifier_enabled?: boolean;
     ollama_base_url?: string;
     ollama_connected?: boolean;
   };
