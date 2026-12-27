@@ -82,6 +82,19 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
     );
   };
 
+  // Escape HTML entities before applying inline markdown formatting to prevent XSS
+  const formatInlineMarkdown = (text: string): string => {
+    const escaped = text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+    return escaped
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  };
+
   // Format markdown paragraphs cleanly in editorial serif & sans
   const renderFormattedMarkdown = (markdownText: string) => {
     const blocks = markdownText.split(/\n\n+/);
@@ -111,18 +124,14 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
             <h4
               className="font-serif-editorial font-semibold text-[16.5px] leading-[1.3] text-[#493628] mb-1.5"
               dangerouslySetInnerHTML={{
-                __html: firstLine
-                  .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-                  .replace(/\*([^*]+)\*/g, '<em>$1</em>'),
+                __html: formatInlineMarkdown(firstLine),
               }}
             />
             {restLines && (
               <p
                 className="text-[15px] leading-[1.68] text-[#342219]"
                 dangerouslySetInnerHTML={{
-                  __html: restLines
-                    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-                    .replace(/\*([^*]+)\*/g, '<em>$1</em>'),
+                  __html: formatInlineMarkdown(restLines),
                 }}
               />
             )}
@@ -142,9 +151,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
                   key={lIdx}
                   className="text-[15px] leading-[1.65] text-[#342219]"
                   dangerouslySetInnerHTML={{
-                    __html: cleanLine
-                      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-                      .replace(/\*([^*]+)\*/g, '<em>$1</em>'),
+                    __html: formatInlineMarkdown(cleanLine),
                   }}
                 />
               );
@@ -158,10 +165,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
           key={idx}
           className="text-[15px] leading-[1.68] text-[#342219] mb-3.5"
           dangerouslySetInnerHTML={{
-            __html: trimmed
-              .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-              .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-              .replace(/\n/g, '<br />'),
+            __html: formatInlineMarkdown(trimmed).replace(/\n/g, '<br />'),
           }}
         />
       );
@@ -178,7 +182,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
       ? 'Stage 1 & 2: Ranking indexed cases and page chunks (legal-concept/hash vector + BM25)...'
       : activeStep === 2
       ? 'Passage relevance filtering: Applying the 0.40 floor and chunk limits...'
-      : '3-Layer Verifier: Checking citation matches, body length (>=15w), and groundedness...'
+      : 'Synthesizing & running 3-Layer Verifier (citations, >=15w body, groundedness)...'
     : response?.stepper_messages.verify;
 
   return (
