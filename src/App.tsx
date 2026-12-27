@@ -40,6 +40,7 @@ export default function App() {
   const [cases, setCases] = useState<LegalCaseRecord[]>([]);
   const [totalChunks, setTotalChunks] = useState<number>(0);
   const [phraseMatchBoostEnabled, setPhraseMatchBoostEnabled] = useState<boolean>(false);
+  const [extractiveOnly, setExtractiveOnly] = useState<boolean>(false);
   const [ollamaHealth, setOllamaHealth] = useState<OllamaHealthStatus | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
@@ -49,6 +50,7 @@ export default function App() {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [activeStep, setActiveStep] = useState<1 | 2 | 3>(1);
   const [currentResponse, setCurrentResponse] = useState<QueryExecutionResponse | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [inspectTarget, setInspectTarget] = useState<{
     caseName: string;
@@ -85,9 +87,10 @@ export default function App() {
 
     setIsLoading(true);
     setActiveStep(1);
+    setErrorMessage(null);
 
-    const step2Timer = setTimeout(() => setActiveStep(2), 280);
-    const step3Timer = setTimeout(() => setActiveStep(3), 580);
+    const step2Timer = setTimeout(() => setActiveStep(2), 400);
+    const step3Timer = setTimeout(() => setActiveStep(3), 1200);
 
     try {
       const res = await fetch('/api/query', {
@@ -97,10 +100,16 @@ export default function App() {
           query: trimmed,
           mode: targetMode,
           forceFast,
+          extractiveOnly,
         }),
       });
 
-      const data: QueryExecutionResponse = await res.json();
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload?.error || `Query failed (HTTP ${res.status})`);
+      }
+
+      const data = payload as QueryExecutionResponse;
       setCurrentResponse(data);
 
       const newHistoryItem: HistoryItem = {
@@ -122,6 +131,9 @@ export default function App() {
       setActiveHistoryId(data.query_id);
     } catch (err) {
       console.error('Query execution error:', err);
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Failed to execute legal query.'
+      );
     } finally {
       clearTimeout(step2Timer);
       clearTimeout(step3Timer);
@@ -149,41 +161,57 @@ export default function App() {
   };
 
   const handleDeleteCase = async (caseName: string) => {
+    setErrorMessage(null);
     try {
       const res = await fetch(`/api/cases/${encodeURIComponent(caseName)}`, {
         method: 'DELETE',
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || `Failed to delete ${caseName}`);
+      }
       setCases(data.cases || []);
       setTotalChunks(data.total_chunks || 0);
     } catch (err) {
       console.error(err);
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to remove case.');
     }
   };
 
   const handleClearCases = async () => {
+    setErrorMessage(null);
     try {
       const res = await fetch('/api/cases/clear', { method: 'POST' });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to clear cases');
+      }
       setCases(data.cases || []);
       setTotalChunks(data.total_chunks || 0);
     } catch (err) {
       console.error(err);
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to clear cases.');
     }
   };
 
   const handleRestoreDefaultCases = async () => {
+    setErrorMessage(null);
     try {
       const res = await fetch('/api/cases/restore', { method: 'POST' });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to restore default dossier');
+      }
       setCases(data.cases || []);
       setTotalChunks(data.total_chunks || 0);
     } catch (err) {
       console.error(err);
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to restore default dossier.');
     }
   };
 
   const handleTogglePhraseMatchBoost = async () => {
+    setErrorMessage(null);
     try {
       const res = await fetch('/api/phrase-boost', {
         method: 'POST',
@@ -191,9 +219,13 @@ export default function App() {
         body: JSON.stringify({ enabled: !phraseMatchBoostEnabled }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to toggle phrase-match boost');
+      }
       setPhraseMatchBoostEnabled(Boolean(data.phrase_match_boost_enabled));
     } catch (err) {
       console.error(err);
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to toggle phrase-match boost.');
     }
   };
 
@@ -205,6 +237,8 @@ export default function App() {
         totalChunks={totalChunks}
         phraseMatchBoostEnabled={phraseMatchBoostEnabled}
         onTogglePhraseMatchBoost={handleTogglePhraseMatchBoost}
+        extractiveOnly={extractiveOnly}
+        onToggleExtractiveOnly={() => setExtractiveOnly((prev) => !prev)}
         onOpenContractModal={() => setShowContractModal(true)}
       />
 
@@ -310,6 +344,23 @@ export default function App() {
                 ))}
               </div>
             </form>
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="mt-4 px-4 py-3 rounded-[8px] bg-[#F7F1EB] border border-[#DFAD56] text-[#342219] flex items-center justify-between gap-3 text-sm"
+              >
+                <span>{errorMessage}</span>
+                <button
+                  type="button"
+                  onClick={() => setErrorMessage(null)}
+                  className="p-1 text-[#806C5D] hover:text-[#342219] cursor-pointer"
+                  aria-label="Dismiss error"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
             {/* Live Pipeline Stepper, Ambiguity Alert & Synthesized Memorandum */}
             <MemorandumView
