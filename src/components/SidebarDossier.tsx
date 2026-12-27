@@ -97,7 +97,8 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
       });
 
       if (!res.ok) {
-        throw new Error('Failed to build index');
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(errPayload?.error || 'Failed to build index');
       }
 
       const data = await res.json();
@@ -114,7 +115,10 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
       setIndexProgress({
         current: 0,
         total: stagedFiles.length,
-        statusText: 'Error indexing documents. Please verify PDF format.',
+        statusText:
+          err instanceof Error
+            ? err.message
+            : 'Error indexing documents. Please verify PDF format.',
       });
     } finally {
       setIsIndexing(false);
