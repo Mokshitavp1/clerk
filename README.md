@@ -51,14 +51,14 @@ The **Sample Dossier** is a separate reference workspace. Create a named matter 
 
 ### Generation and verification
 
-When Ollama is available, Clerk uses the configured model (default `qwen2.5:7b-instruct`) to draft and check the response. If generation is unavailable, it uses an extractive fallback. If the Ollama groundedness check is unavailable or unusable, a deterministic token-overlap check is used.
+Clerk uses the local Python sidecar by default. It loads a GGUF model with `llama-cpp-python` (default: Qwen 2.5 1.5B Instruct) to draft responses; the model is downloaded from Hugging Face the first time it is needed. Ollama remains an optional alternative provider. If the selected provider is unavailable, Clerk uses an extractive fallback.
 
 The verifier checks:
 
 1. **Citation validity:** every `Case_Name, Page X` pair in the required `Sources:` footer must match a chunk retrieved for that answer.
 2. **Minimum body length:** at least 15 words before the sources footer.
 3. **Critical legal details:** numeric values, dates, and `§` references in the answer must occur in retrieved text. A matching claim cannot silently drop an explicit source negation.
-4. **Groundedness:** Ollama judges support against retrieved excerpts; the fallback checks token overlap for every substantive sentence.
+4. **Groundedness:** when `CLERK_ENABLE_LLM_VERIFIER=1`, the selected LLM provider judges support against retrieved excerpts; otherwise a deterministic token-overlap check is used.
 
 Clerk retries a failed draft once when its time budget allows. FAST returns the no-answer text when the final answer fails. DEEP THINKING returns only case sections that passed, and refuses if none pass. The citation check confirms that a page reference exists in the retrieved context; it does not verify the underlying source document or legal proposition.
 
@@ -104,7 +104,7 @@ The corpus mixes Indian Section 74 materials with Delaware corporate-law and New
 | API/server | Express and TypeScript via `tsx` |
 | Retrieval | In-process legal-concept/hash vectorizer and BM25 |
 | Persistence | Local JSON indexes per matter under `data/index/workspaces/`; browser-local query history |
-| Generation and groundedness | Optional Ollama model; extractive and token-overlap fallbacks |
+| Generation and groundedness | Local Python GGUF model by default, optional Ollama provider, and extractive/token-overlap fallbacks |
 | Fonts | Locally served Inter, Source Serif 4, and IBM Plex Mono assets |
 
 ## Known limitations
@@ -113,8 +113,8 @@ The corpus mixes Indian Section 74 materials with Delaware corporate-law and New
 - PDF.js extracts embedded text; scanned or image-only PDFs use the optional local Docling sidecar. The index stores extracted text, not original PDF binaries, so the citation inspector previews page chunks rather than rendering the original PDF.
 - Retrieval and fallback groundedness are heuristics. Neither the verifier nor the smoke suite is a substitute for legal review.
 - Latency depends on the configured model and hardware. One Ollama-backed query took about 133 seconds; the current evaluation run used the faster extractive fallback.
-- The server binds to `127.0.0.1:3000` and has no authentication. Matter isolation prevents accidental cross-matter retrieval, but is not an access-control boundary between operating-system users. The local index is plain JSON. Ollama defaults to loopback, but `OLLAMA_BASE_URL` can point elsewhere; in that case, query context and document text sent to Ollama will reach that configured endpoint.
-- Local font assets remove the app's runtime external font request, but installing dependencies or downloading an Ollama model may require network access.
+- The server binds to `127.0.0.1:3000` and has no authentication. Matter isolation prevents accidental cross-matter retrieval, but is not an access-control boundary between operating-system users. The local index is plain JSON. The Python sidecar and Ollama default to loopback; if either URL is pointed elsewhere, query context and document text will reach that configured endpoint.
+- Local font assets remove the app's runtime external font request, but installing dependencies or downloading a model may require network access.
 
 ## Running locally
 
@@ -122,32 +122,45 @@ The corpus mixes Indian Section 74 materials with Delaware corporate-law and New
 
 - Node.js `^20.19.0` or `>=22.12.0`
 - npm
-- Ollama is optional; without it, Clerk uses its extractive and token-overlap fallbacks
+- Python 3.13 for the local Python LLM sidecar
+- Ollama is optional; the Python sidecar is the default LLM provider
 
 ### Install and start
 
-From the repository root:
+Use two PowerShell terminals from the repository root. In the first, install and start the local Python sidecar:
 
-```sh
+```powershell
+py -3.13 -m venv python_sidecar\.venv
+python_sidecar\.venv\Scripts\python.exe -m pip install -r python_sidecar\requirements.txt --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+python_sidecar\.venv\Scripts\python.exe -m uvicorn python_sidecar.sidecar:app --host 127.0.0.1 --port 8001
+```
+
+In the second terminal, copy `.env.example` to `.env` once, then install and start Clerk:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 npm ci --legacy-peer-deps
 npm run dev
 ```
 
-The legacy peer-dependency flag is needed with the checked-in lockfile. Open [http://localhost:3000](http://localhost:3000). The default dossier is seeded on first start; PDFs can be uploaded from the sidebar.
+The legacy peer-dependency flag is needed with the checked-in lockfile. Open [http://localhost:3000](http://localhost:3000). The default dossier is seeded on first start; PDFs can be uploaded from the sidebar. The Python sidecar downloads its default GGUF model on the first query. No Ollama installation is needed.
 
-To use the default local model, install [Ollama](https://ollama.com/), start its service, and pull the model:
+To use Ollama instead, set `LLM_PROVIDER="ollama"` in `.env`, then install Ollama and pull the configured model:
 
-```sh
-ollama serve
+```powershell
 ollama pull qwen2.5:7b-instruct
 ```
+
+Keep Ollama running in its own terminal with `ollama serve` if its desktop service is not already running.
 
 Optional environment settings can be placed in `.env`:
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `LLM_PROVIDER` | `python` | `python` uses only the Python sidecar; `auto` tries Python then Ollama |
+| `PYTHON_SIDECAR_URL` | `http://127.0.0.1:8001` | Local Python sidecar URL |
 | `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama server URL |
-| `OLLAMA_MODEL` | `qwen2.5:7b-instruct` | Model used for generation and verification |
+| `OLLAMA_MODEL` | `qwen2.5:7b-instruct` | Model used when `LLM_PROVIDER=ollama` |
 | `OLLAMA_SUMMARY_TIMEOUT_SECONDS` | `60` | Case-summary timeout |
 | `OLLAMA_QUERY_TIMEOUT_SECONDS` | `120` | Query-generation timeout |
 | `OLLAMA_VERIFIER_TIMEOUT_SECONDS` | `120` | Groundedness-check timeout |
