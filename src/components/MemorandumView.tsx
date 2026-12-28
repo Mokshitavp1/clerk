@@ -10,12 +10,14 @@ import {
   ShieldCheck,
   ShieldAlert,
   BookOpen,
+  Printer,
 } from 'lucide-react';
 import { QueryExecutionResponse, VerificationStatus } from '../types/clerk.ts';
 
 interface MemorandumViewProps {
   isLoading: boolean;
   activeStep: 1 | 2 | 3;
+  streamedDraft: string;
   response: QueryExecutionResponse | null;
   onSwitchToDeepThinking: (query: string) => void;
   onContinueFastAnyway: (query: string) => void;
@@ -25,6 +27,7 @@ interface MemorandumViewProps {
 export const MemorandumView: React.FC<MemorandumViewProps> = ({
   isLoading,
   activeStep,
+  streamedDraft,
   response,
   onSwitchToDeepThinking,
   onContinueFastAnyway,
@@ -55,6 +58,10 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
     a.download = `Clerk_Memorandum_${response.query_id}.md`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handlePrint = () => {
+    window.print();
   };
 
   const renderTrustBadge = (status: VerificationStatus) => {
@@ -189,7 +196,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
     <div className="mt-6 space-y-5">
       {/* AMBIGUITY ALERT BANNER (Conditional — PRD Section 6.4.4 & FR-2.3) */}
       {showAmbiguityBanner && response.ambiguity_alert && (
-        <div className="bg-[#F7F1EB] border border-[#DFAD56] rounded-[10px] p-4 shadow-xs">
+        <div className="print-hide bg-[#F7F1EB] border border-[#DFAD56] rounded-[10px] p-4 shadow-xs">
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-[#B87D1E] shrink-0 mt-0.5" />
             <div className="flex-1 min-w-0">
@@ -273,7 +280,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
 
       {/* Auto Mode Routing Notice */}
       {!isLoading && response?.auto_routed_reason && (
-        <div className="px-3.5 py-2 rounded-lg bg-[#FDFBF8] border border-[#493628]/15 flex items-center justify-between gap-2 text-xs text-[#493628]">
+        <div className="print-hide px-3.5 py-2 rounded-lg bg-[#FDFBF8] border border-[#493628]/15 flex items-center justify-between gap-2 text-xs text-[#493628]">
           <span className="font-mono-tech text-[10px] uppercase tracking-[0.07em] text-[#AB886D] font-semibold shrink-0">
             AUTO ROUTER &rarr; {response.executed_mode}
           </span>
@@ -284,7 +291,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
       )}
 
       {/* LIVE PIPELINE STEPPER (RETRIEVE -> GRADE -> VERIFY — PRD Section 6.4.5) */}
-      <div className="bg-[#FDFBF8] border border-[#493628]/15 rounded-[10px] px-5 py-4">
+      <div className="print-hide bg-[#FDFBF8] border border-[#493628]/15 rounded-[10px] px-5 py-4">
         <div className="flex items-center justify-between gap-2">
           {/* Step 1: RETRIEVE */}
           <div className="flex items-center gap-2">
@@ -380,11 +387,31 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
             </span>
           )}
         </div>
+        {isLoading && streamedDraft && (
+          <div className="mt-3 max-h-48 overflow-y-auto rounded-md border border-[#AB886D]/25 bg-[#F1EEE9] p-3">
+            <p className="mb-1 font-mono-tech text-[9px] font-semibold uppercase tracking-[0.08em] text-[#9B6814]">
+              Streaming draft — pending verification; do not rely on this text yet
+            </p>
+            <pre className="whitespace-pre-wrap font-serif-editorial text-[13px] leading-relaxed text-[#493628]">
+              {streamedDraft}
+            </pre>
+          </div>
+        )}
       </div>
 
       {/* SYNTHESIZED MEMORANDUM CONTAINER (PRD Section 6.4.6) */}
       {!isLoading && response && (
-        <article className="bg-[#FDFBF8] border border-[#493628]/18 rounded-[12px] p-6 sm:p-8 shadow-xs">
+        <article className="memo-print-surface bg-[#FDFBF8] border border-[#493628]/18 rounded-[12px] p-6 sm:p-8 shadow-xs">
+          <header className="hidden print:block mb-6 border-b border-[#493628]/20 pb-4">
+            <h1 className="font-serif-editorial text-2xl font-bold text-[#342219]">
+              Clerk Legal Memorandum
+            </h1>
+            <p className="mt-2 text-sm"><strong>Query:</strong> {response.query}</p>
+            <p className="mt-1 text-xs text-[#806C5D]">
+              {response.timestamp} · {response.executed_mode} · § {response.status}
+            </p>
+          </header>
+
           {/* Top Bar: Trust Status Badge & Actions */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-[#493628]/12">
             <div className="flex items-center gap-2.5">
@@ -396,7 +423,15 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="print-hide flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="px-2.5 py-1 rounded border border-[#493628]/18 hover:bg-[#F1EEE9] text-[#493628] font-mono-tech text-[10px] uppercase tracking-[0.06em] flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Printer className="w-3 h-3" />
+                <span>PRINT / PDF</span>
+              </button>
               <button
                 type="button"
                 onClick={handleCopy}
@@ -448,7 +483,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
               </p>
 
               {response.citations.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="print-hide flex flex-wrap items-center gap-2">
                   <span className="font-mono-tech text-[9.5px] uppercase tracking-[0.09em] text-[#806C5D] mr-1 flex items-center gap-1">
                     <BookOpen className="w-3 h-3 text-[#AB886D]" />
                     INSPECT SOURCE PAGES:
@@ -472,7 +507,7 @@ export const MemorandumView: React.FC<MemorandumViewProps> = ({
           )}
 
           {/* 3-Layer Verification & Retrieval Audit Drawer Toggle */}
-          <div className="mt-5 pt-3 border-t border-[#493628]/10">
+          <div className="print-hide mt-5 pt-3 border-t border-[#493628]/10">
             <button
               type="button"
               onClick={() => setShowDiagnostics((prev) => !prev)}
