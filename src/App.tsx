@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Database } from 'lucide-react';
 import { TopNavBar } from './components/TopNavBar.tsx';
 import { SidebarDossier } from './components/SidebarDossier.tsx';
@@ -7,6 +7,7 @@ import { CitationInspectorModal } from './components/CitationInspectorModal.tsx'
 import {
   HistoryItem,
   LegalCaseRecord,
+  MatterWorkspace,
   OllamaHealthStatus,
   QueryExecutionResponse,
   RetrievalMode,
@@ -36,12 +37,19 @@ const PRESET_QUERIES: Array<{ label: string; query: string; suggestedMode: Retri
   },
 ];
 
+const DEFAULT_WORKSPACE_ID = 'sample-dossier';
+
 export default function App() {
+  const [workspaces, setWorkspaces] = useState<MatterWorkspace[]>([]);
+  const [workspacesLoaded, setWorkspacesLoaded] = useState(false);
+  const [workspaceId, setWorkspaceId] = useState(DEFAULT_WORKSPACE_ID);
+  const [historyOwnerId, setHistoryOwnerId] = useState<string | null>(null);
   const [cases, setCases] = useState<LegalCaseRecord[]>([]);
   const [totalChunks, setTotalChunks] = useState<number>(0);
   const [phraseMatchBoostEnabled, setPhraseMatchBoostEnabled] = useState<boolean>(false);
   const [extractiveOnly, setExtractiveOnly] = useState<boolean>(false);
   const [ollamaHealth, setOllamaHealth] = useState<OllamaHealthStatus | null>(null);
+  const [doclingConnected, setDoclingConnected] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
 
@@ -49,33 +57,140 @@ export default function App() {
   const [mode, setMode] = useState<RetrievalMode>('FAST');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [activeStep, setActiveStep] = useState<1 | 2 | 3>(1);
+  const [streamedDraft, setStreamedDraft] = useState('');
   const [currentResponse, setCurrentResponse] = useState<QueryExecutionResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [inspectTarget, setInspectTarget] = useState<{
     caseName: string;
     pageNumber?: number;
+    quotes?: string[];
   } | null>(null);
   const [showContractModal, setShowContractModal] = useState<boolean>(false);
+  const lastOllamaConnected = useRef<boolean | null>(null);
 
   useEffect(() => {
-    fetch('/api/status')
+    fetch('/api/workspaces')
       .then((res) => res.json())
       .then((data) => {
-        if (Array.isArray(data.cases)) {
-          setCases(data.cases);
-        }
+        if (!Array.isArray(data.workspaces)) throw new Error('Invalid workspace response.');
+        setWorkspaces(data.workspaces);
+        setWorkspacesLoaded(true);
+      })
+      .catch((err) => {
+        console.error('Failed to fetch matter workspaces:', err);
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to load workspaces.');
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!workspacesLoaded) return;
+    let cancelled = false;
+    fetch(`/api/status?workspace=${encodeURIComponent(workspaceId)}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || `Status request failed (HTTP ${res.status})`);
+        return data;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setCases(Array.isArray(data.cases) ? data.cases : []);
         setTotalChunks(data.total_chunks || 0);
         setPhraseMatchBoostEnabled(Boolean(data.phrase_match_boost_enabled));
         if (data.ollama) {
           setOllamaHealth(data.ollama);
+          lastOllamaConnected.current = Boolean(data.ollama.connected);
+          setExtractiveOnly(!data.ollama.connected);
         }
-        if (Array.isArray(data.initial_history)) {
-          setHistory(data.initial_history);
+        setDoclingConnected(Boolean(data.docling));
+        let savedHistory: HistoryItem[] = [];
+        try {
+          const stored = localStorage.getItem(`clerk-history:${workspaceId}`);
+          if (stored) savedHistory = JSON.parse(stored) as HistoryItem[];
+        } catch (error) {
+          console.error('Failed to load local query history:', error);
         }
+        setHistory(savedHistory.length > 0 ? savedHistory : (data.initial_history || []));
+        setActiveHistoryId(null);
+        setHistoryOwnerId(workspaceId);
       })
-      .catch((err) => console.error('Failed to fetch initial status:', err));
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('Failed to fetch workspace status:', err);
+          setErrorMessage(err instanceof Error ? err.message : 'Failed to load workspace status.');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, workspacesLoaded]);
+
+  useEffect(() => {
+    if (historyOwnerId !== workspaceId) return;
+    try {
+      localStorage.setItem(`clerk-history:${workspaceId}`, JSON.stringify(history));
+    } catch (error) {
+      console.error('Failed to persist local query history:', error);
+      setErrorMessage('Unable to save query history in this browser.');
+    }
+  }, [history, historyOwnerId, workspaceId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refreshHealth = async () => {
+      try {
+        const [ollamaResponse, doclingResponse] = await Promise.all([
+          fetch('/api/ollama/health'),
+          fetch('/api/sidecar/health'),
+        ]);
+        const [ollama, docling] = await Promise.all([
+          ollamaResponse.json(),
+          doclingResponse.json(),
+        ]);
+        if (cancelled) return;
+        if (lastOllamaConnected.current === true && !ollama.connected) {
+          setExtractiveOnly(true);
+        }
+        lastOllamaConnected.current = Boolean(ollama.connected);
+        setOllamaHealth(ollama);
+        setDoclingConnected(Boolean(docling.connected));
+      } catch (error) {
+        console.error('Failed to refresh local service health:', error);
+      }
+    };
+    const timer = window.setInterval(refreshHealth, 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, []);
+
+  const handleSelectWorkspace = (nextWorkspaceId: string) => {
+    if (workspaceId === nextWorkspaceId) return;
+    setWorkspaceId(nextWorkspaceId);
+    setHistory([]);
+    setHistoryOwnerId(null);
+    setActiveHistoryId(null);
+    setCases([]);
+    setTotalChunks(0);
+    setPhraseMatchBoostEnabled(false);
+    setCurrentResponse(null);
+    setInspectTarget(null);
+    setQueryText('');
+    setErrorMessage(null);
+  };
+
+  const handleCreateWorkspace = async (name: string) => {
+    const response = await fetch('/api/workspaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error || 'Failed to create matter workspace.');
+    setWorkspaces((current) => [...current, payload.workspace]);
+    handleSelectWorkspace(payload.workspace.id);
+  };
 
   const executeLegalQuery = async (
     targetQuery: string,
@@ -83,17 +198,15 @@ export default function App() {
     forceFast: boolean = false
   ) => {
     const trimmed = targetQuery.trim();
-    if (!trimmed || isLoading) return;
+    if (!trimmed || isLoading || historyOwnerId !== workspaceId) return;
 
     setIsLoading(true);
     setActiveStep(1);
+    setStreamedDraft('');
     setErrorMessage(null);
 
-    const step2Timer = setTimeout(() => setActiveStep(2), 400);
-    const step3Timer = setTimeout(() => setActiveStep(3), 1200);
-
     try {
-      const res = await fetch('/api/query', {
+      const res = await fetch('/api/query/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -101,15 +214,50 @@ export default function App() {
           mode: targetMode,
           forceFast,
           extractiveOnly,
+          workspace_id: workspaceId,
         }),
       });
 
-      const payload = await res.json();
-      if (!res.ok) {
+      if (!res.ok && !res.headers.get('content-type')?.includes('text/event-stream')) {
+        const payload = await res.json();
         throw new Error(payload?.error || `Query failed (HTTP ${res.status})`);
       }
+      if (!res.body) throw new Error('Query stream response did not include a body.');
 
-      const data = payload as QueryExecutionResponse;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const result: { data?: QueryExecutionResponse } = {};
+      const consumeEvent = (rawEvent: string) => {
+        let eventName = 'message';
+        let eventData = '';
+        for (const line of rawEvent.split(/\r?\n/)) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) eventData += line.slice(5).trim();
+        }
+        if (!eventData) return;
+        const eventPayload = JSON.parse(eventData);
+        if (eventName === 'progress') {
+          setActiveStep(eventPayload.step as 1 | 2 | 3);
+        } else if (eventName === 'token') {
+          setStreamedDraft((current) => current + String(eventPayload.token || ''));
+        } else if (eventName === 'result') {
+          result.data = eventPayload as QueryExecutionResponse;
+        } else if (eventName === 'error') {
+          throw new Error(eventPayload.error || 'The query stream failed.');
+        }
+      };
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() || '';
+        for (const event of events) consumeEvent(event);
+        if (done) break;
+      }
+      if (buffer.trim()) consumeEvent(buffer);
+      if (!result.data) throw new Error('The query stream ended without a verified result.');
+      const data = result.data;
       setCurrentResponse(data);
 
       const newHistoryItem: HistoryItem = {
@@ -135,9 +283,8 @@ export default function App() {
         err instanceof Error ? err.message : 'Failed to execute legal query.'
       );
     } finally {
-      clearTimeout(step2Timer);
-      clearTimeout(step3Timer);
       setIsLoading(false);
+      setStreamedDraft('');
     }
   };
 
@@ -163,9 +310,12 @@ export default function App() {
   const handleDeleteCase = async (caseName: string) => {
     setErrorMessage(null);
     try {
-      const res = await fetch(`/api/cases/${encodeURIComponent(caseName)}`, {
+      const res = await fetch(
+        `/api/cases/${encodeURIComponent(caseName)}?workspace=${encodeURIComponent(workspaceId)}`,
+        {
         method: 'DELETE',
-      });
+        }
+      );
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data?.error || `Failed to delete ${caseName}`);
@@ -181,7 +331,11 @@ export default function App() {
   const handleClearCases = async () => {
     setErrorMessage(null);
     try {
-      const res = await fetch('/api/cases/clear', { method: 'POST' });
+      const res = await fetch('/api/cases/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspace_id: workspaceId }),
+      });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data?.error || 'Failed to clear cases');
@@ -197,7 +351,11 @@ export default function App() {
   const handleRestoreDefaultCases = async () => {
     setErrorMessage(null);
     try {
-      const res = await fetch('/api/cases/restore', { method: 'POST' });
+      const res = await fetch('/api/cases/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspace_id: workspaceId }),
+      });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data?.error || 'Failed to restore default dossier');
@@ -216,7 +374,10 @@ export default function App() {
       const res = await fetch('/api/phrase-boost', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !phraseMatchBoostEnabled }),
+        body: JSON.stringify({
+          enabled: !phraseMatchBoostEnabled,
+          workspace_id: workspaceId,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -240,19 +401,26 @@ export default function App() {
         extractiveOnly={extractiveOnly}
         onToggleExtractiveOnly={() => setExtractiveOnly((prev) => !prev)}
         onOpenContractModal={() => setShowContractModal(true)}
+        ollamaHealth={ollamaHealth}
+        doclingConnected={doclingConnected}
       />
 
       {/* Main Split Workspace: Fixed Sidebar (290px) + Primary Canvas */}
       <div className="flex-1 flex flex-col md:flex-row min-h-[calc(100vh-62px)]">
         {/* 2. Sidebar: Document Dossier & Knowledge Base */}
         <SidebarDossier
+          workspaceId={workspaceId}
+          isBusy={isLoading}
+          workspaces={workspaces}
+          onSelectWorkspace={handleSelectWorkspace}
+          onCreateWorkspace={handleCreateWorkspace}
           cases={cases}
           history={history}
           activeHistoryId={activeHistoryId}
           onSelectHistory={handleSelectHistory}
           onDocumentsIndexed={(updatedCases) => {
             setCases(updatedCases);
-            fetch('/api/status')
+            fetch(`/api/status?workspace=${encodeURIComponent(workspaceId)}`)
               .then((r) => r.json())
               .then((d) => setTotalChunks(d.total_chunks || 0));
           }}
@@ -265,10 +433,10 @@ export default function App() {
         />
 
         {/* 3. Primary Working Canvas (Centered 890px max-width) */}
-        <main className="flex-1 overflow-y-auto px-4 sm:px-8 py-10 md:py-12">
+        <main className="flex-1 overflow-y-auto px-4 sm:px-8 py-10 md:py-12 print:overflow-visible print:px-0 print:py-0">
           <div className="max-w-[890px] mx-auto">
             {/* Hero Title & Subtitle matching screenshot & PRD */}
-            <div className="text-center mb-6">
+            <div className="print-hide text-center mb-6">
               <h1 className="font-serif-editorial font-bold text-[38px] sm:text-[45px] leading-[1.08] tracking-[-0.035em] text-[#493628] mb-3">
                 Ask a Legal Question
               </h1>
@@ -279,7 +447,7 @@ export default function App() {
             </div>
 
             {/* Mode Picker: Three-Pill Segmented Control matching screenshot */}
-            <div className="flex items-center justify-center gap-2.5 mb-6">
+            <div className="print-hide flex items-center justify-center gap-2.5 mb-6">
               {(['FAST', 'DEEP THINKING', 'AUTO'] as RetrievalMode[]).map((m) => {
                 const isActive = mode === m;
                 return (
@@ -302,7 +470,7 @@ export default function App() {
             {/* Query Composer Card matching screenshot */}
             <form
               onSubmit={handleFormSubmit}
-              className="bg-[#FDFBF8] border border-[#493628]/14 rounded-[12px] p-5 sm:p-6 shadow-[0_2px_10px_rgba(73,54,40,0.04)]"
+              className="print-hide bg-[#FDFBF8] border border-[#493628]/14 rounded-[12px] p-5 sm:p-6 shadow-[0_2px_10px_rgba(73,54,40,0.04)]"
             >
               <div className="mb-4">
                 <textarea
@@ -348,7 +516,7 @@ export default function App() {
             {errorMessage && (
               <div
                 role="alert"
-                className="mt-4 px-4 py-3 rounded-[8px] bg-[#F7F1EB] border border-[#DFAD56] text-[#342219] flex items-center justify-between gap-3 text-sm"
+                className="print-hide mt-4 px-4 py-3 rounded-[8px] bg-[#F7F1EB] border border-[#DFAD56] text-[#342219] flex items-center justify-between gap-3 text-sm"
               >
                 <span>{errorMessage}</span>
                 <button
@@ -366,6 +534,7 @@ export default function App() {
             <MemorandumView
               isLoading={isLoading}
               activeStep={activeStep}
+              streamedDraft={streamedDraft}
               response={currentResponse}
               onSwitchToDeepThinking={(q) => {
                 setMode('DEEP THINKING');
@@ -375,9 +544,15 @@ export default function App() {
                 setMode('FAST');
                 executeLegalQuery(q, 'FAST', true);
               }}
-              onInspectCitation={(caseName, pageNumber) =>
-                setInspectTarget({ caseName, pageNumber })
-              }
+              onInspectCitation={(caseName, pageNumber) => {
+                const quotes = currentResponse
+                  ? Array.from(
+                      currentResponse.body_markdown.matchAll(/["“]([^"”]+)["”]/g),
+                      (match) => match[1]
+                    )
+                  : [];
+                setInspectTarget({ caseName, pageNumber, quotes });
+              }}
             />
           </div>
         </main>
@@ -385,8 +560,10 @@ export default function App() {
 
       {/* Visual Citation & Page Chunk Inspector Modal (Phase 3 / FR-1.1) */}
       <CitationInspectorModal
+        workspaceId={workspaceId}
         caseName={inspectTarget?.caseName || null}
         targetPage={inspectTarget?.pageNumber}
+        targetQuotes={inspectTarget?.quotes}
         onClose={() => setInspectTarget(null)}
       />
 
