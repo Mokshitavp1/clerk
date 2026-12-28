@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Database } from 'lucide-react';
 import { TopNavBar } from './components/TopNavBar.tsx';
 import { SidebarDossier } from './components/SidebarDossier.tsx';
@@ -47,9 +47,9 @@ export default function App() {
   const [cases, setCases] = useState<LegalCaseRecord[]>([]);
   const [totalChunks, setTotalChunks] = useState<number>(0);
   const [phraseMatchBoostEnabled, setPhraseMatchBoostEnabled] = useState<boolean>(false);
-  const [extractiveOnly, setExtractiveOnly] = useState<boolean>(false);
   const [ollamaHealth, setOllamaHealth] = useState<OllamaHealthStatus | null>(null);
   const [doclingConnected, setDoclingConnected] = useState(false);
+  const [pythonLlmReady, setPythonLlmReady] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
 
@@ -67,7 +67,6 @@ export default function App() {
     quotes?: string[];
   } | null>(null);
   const [showContractModal, setShowContractModal] = useState<boolean>(false);
-  const lastOllamaConnected = useRef<boolean | null>(null);
 
   useEffect(() => {
     fetch('/api/workspaces')
@@ -99,8 +98,6 @@ export default function App() {
         setPhraseMatchBoostEnabled(Boolean(data.phrase_match_boost_enabled));
         if (data.ollama) {
           setOllamaHealth(data.ollama);
-          lastOllamaConnected.current = Boolean(data.ollama.connected);
-          setExtractiveOnly(!data.ollama.connected);
         }
         setDoclingConnected(Boolean(data.docling));
         let savedHistory: HistoryItem[] = [];
@@ -139,25 +136,23 @@ export default function App() {
     let cancelled = false;
     const refreshHealth = async () => {
       try {
-        const [ollamaResponse, doclingResponse] = await Promise.all([
+        const [ollamaResponse, sidecarResponse] = await Promise.all([
           fetch('/api/ollama/health'),
           fetch('/api/sidecar/health'),
         ]);
-        const [ollama, docling] = await Promise.all([
+        const [ollama, sidecar] = await Promise.all([
           ollamaResponse.json(),
-          doclingResponse.json(),
+          sidecarResponse.json(),
         ]);
         if (cancelled) return;
-        if (lastOllamaConnected.current === true && !ollama.connected) {
-          setExtractiveOnly(true);
-        }
-        lastOllamaConnected.current = Boolean(ollama.connected);
         setOllamaHealth(ollama);
-        setDoclingConnected(Boolean(docling.connected));
+        setDoclingConnected(Boolean(sidecar.connected));
+        setPythonLlmReady(Boolean(sidecar.connected && sidecar.llm_loaded));
       } catch (error) {
         console.error('Failed to refresh local service health:', error);
       }
     };
+    void refreshHealth();
     const timer = window.setInterval(refreshHealth, 15000);
     return () => {
       cancelled = true;
@@ -213,7 +208,6 @@ export default function App() {
           query: trimmed,
           mode: targetMode,
           forceFast,
-          extractiveOnly,
           workspace_id: workspaceId,
         }),
       });
@@ -398,10 +392,7 @@ export default function App() {
         totalChunks={totalChunks}
         phraseMatchBoostEnabled={phraseMatchBoostEnabled}
         onTogglePhraseMatchBoost={handleTogglePhraseMatchBoost}
-        extractiveOnly={extractiveOnly}
-        onToggleExtractiveOnly={() => setExtractiveOnly((prev) => !prev)}
         onOpenContractModal={() => setShowContractModal(true)}
-        ollamaHealth={ollamaHealth}
         doclingConnected={doclingConnected}
       />
 
@@ -608,7 +599,9 @@ export default function App() {
                       ? ollamaHealth.model_available
                         ? 'CONNECTED & MODEL READY'
                         : 'CONNECTED (MODEL NOT PULLED)'
-                      : 'OFFLINE (EXTRACTIVE FALLBACK ACTIVE)'}
+                      : pythonLlmReady
+                        ? 'OFFLINE (PYTHON LLM READY)'
+                        : 'OFFLINE'}
                   </span>
                   <button
                     type="button"
