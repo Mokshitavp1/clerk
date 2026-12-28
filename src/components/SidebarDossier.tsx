@@ -1,9 +1,16 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Upload, FileText, Trash2, Database, Eye, RotateCcw, CheckCircle2, Loader2 } from 'lucide-react';
-import { HistoryItem, LegalCaseRecord, VerificationStatus } from '../types/clerk.ts';
+import { HistoryItem, LegalCaseRecord, MatterWorkspace, VerificationStatus } from '../types/clerk.ts';
 import { parseUploadedLegalFile } from '../utils/pdfParser.ts';
 
+const DEFAULT_WORKSPACE_ID = 'sample-dossier';
+
 interface SidebarDossierProps {
+  workspaceId: string;
+  isBusy: boolean;
+  workspaces: MatterWorkspace[];
+  onSelectWorkspace: (workspaceId: string) => void;
+  onCreateWorkspace: (name: string) => Promise<void>;
   cases: LegalCaseRecord[];
   history: HistoryItem[];
   activeHistoryId: string | null;
@@ -16,6 +23,11 @@ interface SidebarDossierProps {
 }
 
 export const SidebarDossier: React.FC<SidebarDossierProps> = ({
+  workspaceId,
+  isBusy,
+  workspaces,
+  onSelectWorkspace,
+  onCreateWorkspace,
   cases,
   history,
   activeHistoryId,
@@ -35,6 +47,14 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
     total: number;
     statusText: string;
   } | null>(null);
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setStagedFiles([]);
+    setIndexProgress(null);
+  }, [workspaceId]);
 
   const handleFileSelect = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -93,7 +113,7 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
       const res = await fetch('/api/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ documents: parsedDocs }),
+        body: JSON.stringify({ documents: parsedDocs, workspace_id: workspaceId }),
       });
 
       if (!res.ok) {
@@ -151,16 +171,78 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
   };
 
   return (
-    <aside className="w-full md:w-[290px] bg-[#493628] text-[#FDFBF8] flex flex-col shrink-0 border-r border-[#342219] select-none overflow-y-auto">
+    <aside className="print-hide w-full md:w-[290px] bg-[#493628] text-[#FDFBF8] flex flex-col shrink-0 border-r border-[#342219] select-none overflow-y-auto">
       {/* Knowledge Base Header & Dropzone */}
       <div className="p-6 pb-5">
         <h2 className="font-serif-editorial font-bold text-[22px] leading-[1.15] text-[#FDFBF8] mb-2">
-          Knowledge Base
+          Matter Workspace
         </h2>
         <p className="text-[13.5px] leading-[1.5] text-[#E4E0E1]/90 mb-5 font-normal">
-          1. Upload PDFs &rarr; 2. Build/Update &rarr; 3. Ask questions
+          Documents and research are isolated to the selected matter.
         </p>
 
+        <label className="block mb-4">
+          <span className="font-mono-tech text-[10px] font-semibold uppercase tracking-[0.1em] text-[#AB886D] block mb-1.5">
+            ACTIVE MATTER
+          </span>
+          <select
+            value={workspaceId}
+            disabled={isBusy}
+            onChange={(event) => onSelectWorkspace(event.target.value)}
+            className="w-full rounded-md border border-[#D6C0B3]/35 bg-[#342219] px-3 py-2 text-[13px] text-[#FDFBF8] focus:outline-none focus:border-[#AB886D]"
+          >
+            {workspaces.map((workspace) => (
+              <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
+            ))}
+          </select>
+        </label>
+        <form
+          className="flex gap-1.5 mb-5"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const name = workspaceName.trim();
+            if (!name || isCreatingWorkspace || isBusy) return;
+            setIsCreatingWorkspace(true);
+            try {
+              await onCreateWorkspace(name);
+              setWorkspaceName('');
+              setWorkspaceError(null);
+            } catch (error) {
+              console.error('Failed to create matter workspace:', error);
+              setWorkspaceError(error instanceof Error ? error.message : 'Failed to create matter.');
+            } finally {
+              setIsCreatingWorkspace(false);
+            }
+          }}
+        >
+          <input
+            value={workspaceName}
+            onChange={(event) => setWorkspaceName(event.target.value)}
+            maxLength={60}
+            placeholder="Create a matter..."
+            aria-label="New matter name"
+            className="min-w-0 flex-1 rounded border border-[#D6C0B3]/35 bg-[#342219] px-2.5 py-1.5 text-[12px] text-[#FDFBF8] placeholder:text-[#D6C0B3]/60 focus:outline-none focus:border-[#AB886D]"
+          />
+          <button
+            type="submit"
+            disabled={!workspaceName.trim() || isCreatingWorkspace || isBusy}
+            className="rounded border border-[#D6C0B3]/35 px-2.5 text-[11px] font-mono-tech uppercase text-[#FDFBF8] hover:bg-[#342219]/80 disabled:opacity-50"
+          >
+            {isCreatingWorkspace ? '...' : 'NEW'}
+          </button>
+        </form>
+        {workspaceError && (
+          <p role="alert" className="-mt-3 mb-4 text-[11px] text-[#F3C677]">
+            {workspaceError}
+          </p>
+        )}
+
+        {workspaceId === DEFAULT_WORKSPACE_ID ? (
+          <div className="rounded-md border border-[#D6C0B3]/20 bg-[#342219]/50 p-3 text-[12px] leading-relaxed text-[#E4E0E1]">
+            The sample corpus is kept separate from client matters. Create a matter workspace before adding client documents.
+          </div>
+        ) : (
+        <>
         {/* Custom Dashed Dropzone matching screenshot */}
         <div
           onDragOver={handleDragOver}
@@ -273,6 +355,8 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
             </p>
           </div>
         )}
+        </>
+        )}
 
         {/* DOCUMENTS / CURRENT DOSSIER Section */}
         <div className="mt-5">
@@ -378,7 +462,7 @@ export const SidebarDossier: React.FC<SidebarDossierProps> = ({
 
         {history.length === 0 ? (
           <p className="font-serif-editorial italic text-[13.5px] text-[#D6C0B3]/80">
-            No queries executed in this session yet.
+            No queries saved for this matter yet.
           </p>
         ) : (
           <ul className="space-y-2.5 overflow-y-auto pr-1">
