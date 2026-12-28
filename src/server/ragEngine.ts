@@ -40,6 +40,7 @@ export const OLLAMA_QUERY_TIMEOUT_MS =
 export const OLLAMA_VERIFIER_TIMEOUT_MS =
   Number(process.env.OLLAMA_VERIFIER_TIMEOUT_SECONDS || 20) * 1000;
 export const LLM_VERIFIER_ENABLED = process.env.CLERK_ENABLE_LLM_VERIFIER === '1';
+export const LLM_PROVIDER = (process.env.LLM_PROVIDER || 'auto').toLowerCase(); // auto | python | ollama | extractive
 export const PYTHON_SIDECAR_URL = (
   process.env.PYTHON_SIDECAR_URL || 'http://127.0.0.1:8001'
 ).replace(/\/$/, '');
@@ -78,6 +79,88 @@ interface PersistedStoreInput {
   legal_cases?: StoredCaseRecord[];
   legal_chunks?: StoredChunkRecord[];
   reranker_enabled?: boolean;
+}
+
+function extractNumericAndStatutoryReferences(text: string): string[] {
+  const numberWords =
+    '(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)';
+  const references = new Set<string>();
+  const patterns = [
+    /§\s*[\w.-]+(?:\s*\([\w.-]+\))*/gi,
+    /\b\d+(?:[.,]\d+)*(?:(?:\s*-\s*|\s+)(?:months?|years?|days?|weeks?|hours?|minutes?)|%|percent)\b|\b\d+(?:[.,]\d+)*\b(?![-\w])/gi,
+    new RegExp(
+      `\\b${numberWords}(?:(?:\\s+and\\s+|[-\\s]+)${numberWords})*\\s+(?:months?|years?|days?|weeks?|hours?|minutes?|percent)\\b`,
+      'gi'
+    ),
+    /\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:,\s*\d{4})?\b/gi,
+    /\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      references.add(match[0].replace(/\s+/g, ' ').trim().toLowerCase());
+    }
+  }
+  return [...references];
+}
+
+const NEGATION_TERMS = new Set([
+  'not', 'no', 'never', 'without', 'cannot', 'insufficient', 'insufficiency',
+  'lack', 'lacks', 'lacking', 'neither', 'nor', 'unless',
+]);
+
+function hasNegationMismatch(bodyMarkdown: string, contextText: string): boolean {
+  const contextSentences = contextText
+    .split(/(?<=[.!?])\s+/)
+    .map((sentence) => tokenize(sentence))
+    .filter((tokens) => tokens.length > 0);
+  const answerSentences = bodyMarkdown
+    .split(/(?<=[.!?])\s+/)
+    .map((sentence) => tokenize(sentence))
+    .filter((tokens) => tokens.length > 0);
+
+  return answerSentences.some((answerTokens) => {
+    const answerNegations = answerTokens.filter((token) => NEGATION_TERMS.has(token));
+    return contextSentences.some((sourceTokens) => {
+      const overlap = answerTokens.filter((token) => sourceTokens.includes(token)).length;
+      const sourceNegations = sourceTokens.filter((token) => NEGATION_TERMS.has(token));
+      const sourceContentLength = sourceTokens.length - sourceNegations.length;
+      const enoughOverlap =
+        overlap >= 3 &&
+        overlap / Math.max(1, sourceContentLength) >= 0.75 &&
+        overlap / answerTokens.length >= 0.35;
+      const answerIsNegated = answerNegations.length > 0;
+      const sourceIsNegated = sourceNegations.length > 0;
+      return enoughOverlap && answerIsNegated !== sourceIsNegated;
+    });
+  });
+}
+
+export function detectCriticalVerificationIssues(bodyMarkdown: string, contextText: string): string[] {
+  const contextLower = contextText.toLowerCase();
+  const unsupportedReferences = extractNumericAndStatutoryReferences(bodyMarkdown).filter((reference) => {
+    let offset = contextLower.indexOf(reference);
+    while (offset >= 0) {
+      const before = contextLower[offset - 1];
+      const after = contextLower[offset + reference.length];
+      const embeddedBefore =
+        Boolean(before && /[a-z0-9-]/.test(before)) ||
+        (before === '.' && /\d/.test(contextLower[offset - 2] || ''));
+      const embeddedAfter =
+        Boolean(after && /[a-z0-9-]/.test(after)) ||
+        (after === '.' && /\d/.test(contextLower[offset + reference.length + 1] || ''));
+      if (!embeddedBefore && !embeddedAfter) {
+        return false;
+      }
+      offset = contextLower.indexOf(reference, offset + 1);
+    }
+    return true;
+  });
+  return [
+    ...unsupportedReferences.map((reference) => `Unsupported numeric/statutory reference: ${reference}`),
+    ...(hasNegationMismatch(bodyMarkdown, contextText)
+      ? ['A source-supported negation appears to be omitted from a matching answer claim.']
+      : []),
+  ];
 }
 
 /**
@@ -137,6 +220,101 @@ export async function checkOllamaHealth(): Promise<OllamaHealthStatus> {
 }
 
 /**
+ * Calls the local Python sidecar /generate endpoint (llama-cpp-python) with strict timeout.
+ */
+async function callPythonSidecarGenerate(params: {
+  prompt: string;
+  system?: string;
+  timeoutMs: number;
+  jsonFormat?: boolean;
+  onToken?: (token: string) => void;
+}): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+
+  try {
+    const res = await fetch(`${PYTHON_SIDECAR_URL}/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: params.prompt,
+        system: params.system,
+        max_tokens: 260,
+        temperature: 0.1,
+        json_format: Boolean(params.jsonFormat),
+        stream: Boolean(params.onToken),
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) return null;
+
+    if (params.onToken && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = '';
+      let output = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        pending += decoder.decode(value, { stream: !done });
+        const lines = pending.split('\n');
+        pending = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line) as { response?: string; error?: string };
+          if (event.error) throw new Error(event.error);
+          if (event.response) {
+            output += event.response;
+            params.onToken(event.response);
+          }
+        }
+        if (done) break;
+      }
+      if (pending.trim()) {
+        const event = JSON.parse(pending) as { response?: string; error?: string };
+        if (event.error) throw new Error(event.error);
+        if (event.response) {
+          output += event.response;
+          params.onToken(event.response);
+        }
+      }
+      return output.trim() || null;
+    }
+
+    const data = (await res.json()) as { response?: string };
+    return data.response ? data.response.trim() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Unified local LLM caller: prefers Python sidecar (llama-cpp-python) or Ollama based on LLM_PROVIDER.
+ */
+async function callLocalLLMGenerate(params: {
+  prompt: string;
+  system?: string;
+  timeoutMs: number;
+  jsonFormat?: boolean;
+  onToken?: (token: string) => void;
+}): Promise<string | null> {
+  if (LLM_PROVIDER === 'extractive') return null;
+  if (LLM_PROVIDER === 'python') {
+    return callPythonSidecarGenerate(params);
+  }
+  if (LLM_PROVIDER === 'ollama') {
+    return callLocalOllamaGenerate(params);
+  }
+
+  // 'auto': try Python sidecar first (so Ollama can be uninstalled), then Ollama
+  const sidecarResult = await callPythonSidecarGenerate(params);
+  if (sidecarResult) return sidecarResult;
+  return callLocalOllamaGenerate(params);
+}
+
+/**
  * Calls the local Ollama /api/generate endpoint with strict AbortController timeout.
  */
 async function callLocalOllamaGenerate(params: {
@@ -144,6 +322,7 @@ async function callLocalOllamaGenerate(params: {
   system?: string;
   timeoutMs: number;
   jsonFormat?: boolean;
+  onToken?: (token: string) => void;
 }): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
@@ -152,7 +331,7 @@ async function callLocalOllamaGenerate(params: {
     const bodyPayload: Record<string, unknown> = {
       model: OLLAMA_MODEL,
       prompt: params.prompt,
-      stream: false,
+      stream: Boolean(params.onToken),
       keep_alive: '2m',
       options: {
         temperature: 0.1,
@@ -175,14 +354,37 @@ async function callLocalOllamaGenerate(params: {
       signal: controller.signal,
     });
 
-    clearTimeout(timer);
     if (!res.ok) return null;
 
-    const data = (await res.json()) as { response?: string };
-    return data.response ? data.response.trim() : null;
+    if (!params.onToken || !res.body) {
+      const data = (await res.json()) as { response?: string };
+      return data.response ? data.response.trim() : null;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    let output = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      pending += decoder.decode(value, { stream: !done });
+      const lines = pending.split('\n');
+      pending = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line) as { response?: string; done?: boolean };
+        if (event.response) {
+          output += event.response;
+          params.onToken(event.response);
+        }
+      }
+      if (done) break;
+    }
+    return output.trim() || null;
   } catch {
-    clearTimeout(timer);
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -494,7 +696,7 @@ async function generateCaseSummary(
     .join('\n\n')
     .slice(0, 4000);
 
-  const ollamaSummary = await callLocalOllamaGenerate({
+  const ollamaSummary = await callLocalLLMGenerate({
     prompt: `Summarize this judicial decision or legal text (${caseName}) in 2 concise sentences focusing on the statute/doctrine, key facts, and core legal holding:\n\n${combinedPreview}`,
     system: 'You are a concise legal case summarizer. Output only the 2-sentence summary.',
     timeoutMs: OLLAMA_SUMMARY_TIMEOUT_MS,
@@ -509,24 +711,34 @@ async function generateCaseSummary(
 
 export interface ClerkRAGEngineOptions {
   inMemory?: boolean;
+  storePath?: string;
+  seedDefault?: boolean;
 }
 
 export class ClerkRAGEngine {
   private store: PersistedIndexStore;
   private inMemory: boolean;
+  private seedDefault: boolean;
+  private storePath: string;
+  private legacyStorePath: string;
 
   constructor(options: ClerkRAGEngineOptions = {}) {
     this.inMemory = Boolean(options.inMemory);
+    this.seedDefault = options.seedDefault !== false;
+    this.storePath = options.storePath || STORE_PATH;
+    this.legacyStorePath = options.storePath
+      ? `${options.storePath}.legacy`
+      : LEGACY_STORE_PATH;
     this.store = this.loadOrInitializeStore();
   }
 
   private loadOrInitializeStore(): PersistedIndexStore {
     const sourcePath = this.inMemory
       ? null
-      : fs.existsSync(STORE_PATH)
-        ? STORE_PATH
-        : fs.existsSync(LEGACY_STORE_PATH)
-          ? LEGACY_STORE_PATH
+      : fs.existsSync(this.storePath)
+        ? this.storePath
+        : fs.existsSync(this.legacyStorePath)
+          ? this.legacyStorePath
           : null;
 
     if (sourcePath) {
@@ -561,7 +773,7 @@ export class ClerkRAGEngine {
       };
 
       const needsMigration =
-        sourcePath !== STORE_PATH ||
+        sourcePath !== this.storePath ||
         parsed.cases === undefined ||
         parsed.chunks === undefined ||
         parsed.reranker_enabled !== undefined ||
@@ -580,7 +792,7 @@ export class ClerkRAGEngine {
         process.env.CLERK_ENABLE_RERANK === '1',
     };
 
-    for (const doc of LANDMARK_LEGAL_DOCUMENTS) {
+    for (const doc of this.seedDefault ? LANDMARK_LEGAL_DOCUMENTS : []) {
       const caseName = sanitizeCaseName(doc.file_name);
       const chunks = chunkDocumentPages(caseName, doc.pages);
       const page1Summary =
@@ -623,8 +835,8 @@ export class ClerkRAGEngine {
     const serialized = JSON.stringify(storeToSave, null, 2);
     this.writeQueue = this.writeQueue
       .then(async () => {
-        await fs.promises.mkdir(DATA_DIR, { recursive: true });
-        await fs.promises.writeFile(STORE_PATH, serialized, 'utf-8');
+        await fs.promises.mkdir(path.dirname(this.storePath), { recursive: true });
+        await fs.promises.writeFile(this.storePath, serialized, 'utf-8');
       })
       .catch((err) => {
         console.error('Failed to persist local index:', err);
@@ -1017,13 +1229,23 @@ export class ClerkRAGEngine {
     const contextText = contextChunks
       .map((c) => `[${c.case_name}, Page ${c.page_number}]: ${c.text}`)
       .join('\n\n');
+    const retrievedText = contextChunks.map((chunk) => chunk.text).join('\n\n');
+    const criticalIssues = detectCriticalVerificationIssues(bodyMarkdown, retrievedText);
+    if (criticalIssues.length > 0) {
+      return {
+        passed: false,
+        supported_claims: [],
+        unsupported_claims: criticalIssues,
+        reasoning: 'Deterministic numeric, statutory-reference, or negation check failed against retrieved chunks.',
+      };
+    }
 
     if (LLM_VERIFIER_ENABLED && !extractiveOnly) {
       const verifierTimeout = isRetry
         ? OLLAMA_RETRY_VERIFIER_TIMEOUT_MS
         : OLLAMA_VERIFIER_TIMEOUT_MS;
 
-      const ollamaVerifyRaw = await callLocalOllamaGenerate({
+      const ollamaVerifyRaw = await callLocalLLMGenerate({
         prompt: `Assess whether every factual assertion in the CANDIDATE ANSWER is explicitly supported by the EXCERPTED CHUNKS.
 Return ONLY a valid JSON object matching this exact schema:
 {"passed": boolean, "supported_claims": ["string"], "unsupported_claims": ["string"], "reasoning": "string"}
@@ -1103,7 +1325,8 @@ ${bodyMarkdown}`,
     query: string,
     chunks: ScoredChunkCandidate[],
     isRetry: boolean = false,
-    extractiveOnly: boolean = false
+    extractiveOnly: boolean = false,
+    onToken?: (token: string) => void
   ): Promise<string> {
     const contextFormatted = chunks
       .map((c) => `AUTHORITY: ${c.case_name} | PAGE: ${c.page_number}\nEXCERPT: ${c.text}`)
@@ -1136,10 +1359,11 @@ ${query}
 RETRIEVED EXCERPTS:
 ${contextFormatted}`;
 
-      const ollamaResponse = await callLocalOllamaGenerate({
+      const ollamaResponse = await callLocalLLMGenerate({
         prompt,
         system: `You are Clerk (${OLLAMA_MODEL}), a legal research assistant. Use only the retrieved excerpts, quote key phrases verbatim, and say when they do not support an answer.`,
         timeoutMs: queryTimeout,
+        onToken,
       });
 
       if (ollamaResponse && ollamaResponse.length > 20) {
@@ -1179,9 +1403,11 @@ ${contextFormatted}`;
     mode: RetrievalMode;
     forceFast?: boolean;
     extractiveOnly?: boolean;
+    onProgress?: (step: 1 | 2 | 3) => void;
+    onToken?: (token: string) => void;
   }): Promise<QueryExecutionResponse> {
     const startTime = Date.now();
-    const { query, mode, forceFast, extractiveOnly = false } = params;
+    const { query, mode, forceFast, extractiveOnly = false, onProgress, onToken } = params;
     const queryId = `q-${Date.now()}`;
 
     const hasAnyNeuralEmbeddings = this.store.cases.some((c) =>
@@ -1192,6 +1418,7 @@ ${contextFormatted}`;
       : null;
 
     const stage1Shortlist = this.retrieveStage1Cases(query, queryNeuralVec);
+    onProgress?.(1);
 
     if (stage1Shortlist.length === 0 || stage1Shortlist[0].hybrid_score < RELEVANCE_FLOOR) {
       const stage2Empty = this.retrieveStage2Chunks(
@@ -1200,6 +1427,8 @@ ${contextFormatted}`;
         'FAST',
         queryNeuralVec
       );
+      onProgress?.(2);
+      onProgress?.(3);
       return {
         query_id: queryId,
         query,
@@ -1296,8 +1525,10 @@ ${contextFormatted}`;
     if (executedMode === 'FAST') {
       const targetCases = [rank1.case_name];
       const stage2 = this.retrieveStage2Chunks(query, targetCases, 'FAST', queryNeuralVec);
+      onProgress?.(2);
 
       if (stage2.selectedChunks.length === 0) {
+        onProgress?.(3);
         return {
           query_id: queryId,
           query,
@@ -1340,7 +1571,14 @@ ${contextFormatted}`;
         };
       }
 
-      let rawDraft = await this.synthesizeFromChunks(query, stage2.selectedChunks, false, extractiveOnly);
+      onProgress?.(3);
+      let rawDraft = await this.synthesizeFromChunks(
+        query,
+        stage2.selectedChunks,
+        false,
+        extractiveOnly,
+        onToken
+      );
       let detCheck = this.verifyDeterministicLayers(rawDraft, stage2.selectedChunks);
       let layer2Check = await this.verifyLayer2Groundedness(
         query,
@@ -1357,7 +1595,13 @@ ${contextFormatted}`;
         Date.now() - startTime < TOTAL_BUDGET_CAP_MS
       ) {
         retryAttempted = true;
-        rawDraft = await this.synthesizeFromChunks(query, stage2.selectedChunks, true, extractiveOnly);
+        rawDraft = await this.synthesizeFromChunks(
+          query,
+          stage2.selectedChunks,
+          true,
+          extractiveOnly,
+          onToken
+        );
         detCheck = this.verifyDeterministicLayers(rawDraft, stage2.selectedChunks);
         layer2Check = await this.verifyLayer2Groundedness(
           query,
@@ -1424,6 +1668,7 @@ ${contextFormatted}`;
       'DEEP THINKING',
       queryNeuralVec
     );
+    onProgress?.(2);
 
     const perCaseResults: PerCaseIsolationResult[] = [];
     const verifiedSections: string[] = [];
@@ -1432,6 +1677,7 @@ ${contextFormatted}`;
     const allUnsupportedClaims: string[] = [];
     let anyRetryAttempted = false;
 
+    onProgress?.(3);
     for (const candidate of deepCases) {
       if (Date.now() - startTime >= TOTAL_BUDGET_CAP_MS) break;
 
@@ -1451,7 +1697,13 @@ ${contextFormatted}`;
         continue;
       }
 
-      let rawCaseDraft = await this.synthesizeFromChunks(query, caseChunks, false, extractiveOnly);
+      let rawCaseDraft = await this.synthesizeFromChunks(
+        query,
+        caseChunks,
+        false,
+        extractiveOnly,
+        onToken
+      );
       let detCase = this.verifyDeterministicLayers(rawCaseDraft, caseChunks);
       let l2Case = await this.verifyLayer2Groundedness(
         query,
@@ -1467,7 +1719,13 @@ ${contextFormatted}`;
         Date.now() - startTime < TOTAL_BUDGET_CAP_MS
       ) {
         anyRetryAttempted = true;
-        rawCaseDraft = await this.synthesizeFromChunks(query, caseChunks, true, extractiveOnly);
+        rawCaseDraft = await this.synthesizeFromChunks(
+          query,
+          caseChunks,
+          true,
+          extractiveOnly,
+          onToken
+        );
         detCase = this.verifyDeterministicLayers(rawCaseDraft, caseChunks);
         l2Case = await this.verifyLayer2Groundedness(
           query,
