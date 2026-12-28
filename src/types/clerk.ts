@@ -156,3 +156,9 @@ export interface HistoryItem {
   timestamp: string;
   response: QueryExecutionResponse;
 }
+
+export interface MatterWorkspace {
+  id: string;
+  name: string;
+  created_at?: string;
+}
