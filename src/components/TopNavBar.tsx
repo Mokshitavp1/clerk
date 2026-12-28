@@ -1,5 +1,6 @@
 import React from 'react';
 import { Scale, SlidersHorizontal } from 'lucide-react';
+import { OllamaHealthStatus } from '../types/clerk.ts';
 
 interface TopNavBarProps {
   totalCases: number;
@@ -9,6 +10,8 @@ interface TopNavBarProps {
   extractiveOnly: boolean;
   onToggleExtractiveOnly: () => void;
   onOpenContractModal: () => void;
+  ollamaHealth: OllamaHealthStatus | null;
+  doclingConnected: boolean;
 }
 
 export const TopNavBar: React.FC<TopNavBarProps> = ({
@@ -19,9 +22,11 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   extractiveOnly,
   onToggleExtractiveOnly,
   onOpenContractModal,
+  ollamaHealth,
+  doclingConnected,
 }) => {
   return (
-    <header className="h-[62px] bg-[#FDFBF8] border-b border-[#493628]/18 px-6 flex items-center justify-between shrink-0 z-20 select-none">
+    <header className="print-hide h-[62px] bg-[#FDFBF8] border-b border-[#493628]/18 px-6 flex items-center justify-between shrink-0 z-20 select-none">
       {/* Brand Title Zone */}
       <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
         <Scale className="w-5 h-5 text-[#AB886D] stroke-[2]" />
@@ -77,13 +82,30 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
           <span>PHRASE BOOST: {phraseMatchBoostEnabled ? 'ON' : 'OFF'}</span>
         </button>
 
-        {/* The Express server binds locally; Ollama may use another configured endpoint. */}
+        {/* Live local model and OCR service health */}
         <div
-          className="flex items-center gap-2 px-3 py-1 rounded-full bg-[#EBF0E8] border border-[#4A6741]/30 text-[#4A6741] font-mono-tech text-[10px] font-semibold uppercase tracking-[0.08em] whitespace-nowrap"
-          title="Clerk binds to localhost; Ollama uses the configured OLLAMA_BASE_URL"
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono-tech text-[9px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
+            ollamaHealth?.connected && ollamaHealth.model_available
+              ? 'bg-[#EBF0E8] border-[#4A6741]/30 text-[#4A6741]'
+              : 'bg-[#F7F1EB] border-[#DFAD56]/55 text-[#9B6814]'
+          }`}
+          title={ollamaHealth?.guidance || `Ollama at ${ollamaHealth?.base_url || '127.0.0.1:11434'}`}
         >
-          <span className="w-1.5 h-1.5 rounded-full bg-[#4A6741]" />
-          <span>LOCAL SERVER</span>
+          <span className={`w-1.5 h-1.5 rounded-full ${
+            ollamaHealth?.connected && ollamaHealth.model_available ? 'bg-[#4A6741]' : 'bg-[#DFAD56]'
+          }`} />
+          <span>OLLAMA {ollamaHealth?.connected ? (ollamaHealth.model_available ? 'READY' : 'NO MODEL') : 'OFFLINE'}</span>
+        </div>
+        <div
+          className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono-tech text-[9px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
+            doclingConnected
+              ? 'bg-[#EBF0E8] border-[#4A6741]/30 text-[#4A6741]'
+              : 'bg-[#ECEAE6] border-[#9C9995]/40 text-[#6E6B66]'
+          }`}
+          title={doclingConnected ? 'Local Docling OCR sidecar is reachable' : 'Docling OCR sidecar is offline'}
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${doclingConnected ? 'bg-[#4A6741]' : 'bg-[#9C9995]'}`} />
+          <span>DOCLING {doclingConnected ? 'ONLINE' : 'OFFLINE'}</span>
         </div>
       </div>
     </header>
