@@ -114,3 +114,54 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(171, 136, 109, 0.65);
 }
+
+@media print {
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  #root > div {
+    min-height: 0 !important;
+  }
+
+  #root > div > div {
+    display: block !important;
+    min-height: 0 !important;
+  }
+
+  .print-hide {
+    display: none !important;
+  }
+
+  main {
+    overflow: visible !important;
+  }
+
+  .memo-print-surface {
+    max-width: none !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .memo-print-surface {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .memo-print-surface h2,
+  .memo-print-surface h3,
+  .memo-print-surface h4,
+  .memo-print-surface p,
+  .memo-print-surface li {
+    break-inside: avoid;
+  }
+
+  @page {
+    margin: 0.8in;
+  }
+}
