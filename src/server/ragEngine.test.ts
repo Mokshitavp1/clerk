@@ -8,6 +8,7 @@ import {
   computeBM25Scores,
   computeLegalConceptVector,
   cosineSimilarity,
+  detectCriticalVerificationIssues,
   sanitizeCaseName,
   tokenize,
 } from './ragEngine.ts';
@@ -86,7 +87,60 @@ describe('retrieval scoring primitives', () => {
   });
 });
 
+describe('deterministic critical-reference verification', () => {
+  it('rejects altered durations and truncated section references', () => {
+    const issues = detectCriticalVerificationIssues(
+      'The claim must be brought within 36 months under CPLR § 214.',
+      'The claim must be brought within 30 months under CPLR § 214-a.'
+    );
+    assert.ok(issues.some((issue) => issue.includes('36 months')));
+    assert.ok(issues.some((issue) => issue.includes('§ 214')));
+    assert.ok(
+      detectCriticalVerificationIssues(
+        'The filing period is thirty-six months.',
+        'The filing period is thirty months.'
+      ).some((issue) => issue.includes('thirty-six months'))
+    );
+  });
+
+  it('accepts numerical and statutory references that occur verbatim in retrieved text', () => {
+    const issues = detectCriticalVerificationIssues(
+      'The period is 30 months under CPLR § 214-a.',
+      'Medical malpractice claims have a 30 months period under CPLR § 214-a.'
+    );
+    assert.deepEqual(issues, []);
+  });
+
+  it('flags an omitted negation in a closely matching legal claim', () => {
+    const issues = detectCriticalVerificationIssues(
+      'Undercapitalization alone is sufficient to pierce the corporate veil.',
+      'Undercapitalization alone is insufficient to pierce the corporate veil without fraud.'
+    );
+    assert.ok(issues.some((issue) => issue.includes('negation')));
+
+    const addedNegation = detectCriticalVerificationIssues(
+      'Undercapitalization alone is not sufficient to pierce the corporate veil.',
+      'Undercapitalization alone is sufficient to pierce the corporate veil.'
+    );
+    assert.ok(addedNegation.some((issue) => issue.includes('negation')));
+  });
+});
+
 describe('ClerkRAGEngine.executeQuery', () => {
+  it('supports empty isolated matter indexes and reports actual query-stage progress', async () => {
+    const isolatedEngine = new ClerkRAGEngine({ inMemory: true, seedDefault: false });
+    assert.equal(isolatedEngine.getStatus().total_cases, 0);
+
+    const steps: number[] = [];
+    await testEngine.executeQuery({
+      query: 'What is the standard for piercing the corporate veil in Delaware?',
+      mode: 'FAST',
+      extractiveOnly: true,
+      onProgress: (step) => steps.push(step),
+    });
+    assert.deepEqual(steps, [1, 2, 3]);
+  });
+
   it('returns VERIFIED with valid citations for a supported FAST query', async () => {
     const res = await testEngine.executeQuery({
       query: 'Is undercapitalization alone enough to pierce the corporate veil in Delaware?',
