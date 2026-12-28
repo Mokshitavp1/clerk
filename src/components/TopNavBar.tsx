@@ -1,16 +1,12 @@
 import React from 'react';
 import { Scale, SlidersHorizontal } from 'lucide-react';
-import { OllamaHealthStatus } from '../types/clerk.ts';
 
 interface TopNavBarProps {
   totalCases: number;
   totalChunks: number;
   phraseMatchBoostEnabled: boolean;
   onTogglePhraseMatchBoost: () => void;
-  extractiveOnly: boolean;
-  onToggleExtractiveOnly: () => void;
   onOpenContractModal: () => void;
-  ollamaHealth: OllamaHealthStatus | null;
   doclingConnected: boolean;
 }
 
@@ -19,10 +15,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   totalChunks,
   phraseMatchBoostEnabled,
   onTogglePhraseMatchBoost,
-  extractiveOnly,
-  onToggleExtractiveOnly,
   onOpenContractModal,
-  ollamaHealth,
   doclingConnected,
 }) => {
   return (
@@ -54,20 +47,6 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
           <SlidersHorizontal className="w-3 h-3 text-[#806C5D] ml-0.5" />
         </button>
 
-        {/* Instant Extractive-Only Mode (Zero LLM load) */}
-        <button
-          type="button"
-          onClick={onToggleExtractiveOnly}
-          title="Bypass Ollama and return instant (~6ms) verified extractive excerpts"
-          className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono-tech text-[10px] font-medium uppercase tracking-[0.07em] transition-colors cursor-pointer whitespace-nowrap ${
-            extractiveOnly
-              ? 'bg-[#4A6741] text-[#FDFBF8] border-[#3B5234]'
-              : 'bg-[#FDFBF8] text-[#806C5D] border-[#493628]/18 hover:border-[#493628]/40'
-          }`}
-        >
-          <span>INSTANT (NO LLM): {extractiveOnly ? 'ON' : 'OFF'}</span>
-        </button>
-
         {/* Optional phrase-match score boost */}
         <button
           type="button"
@@ -82,20 +61,6 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
           <span>PHRASE BOOST: {phraseMatchBoostEnabled ? 'ON' : 'OFF'}</span>
         </button>
 
-        {/* Live local model and OCR service health */}
-        <div
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono-tech text-[9px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
-            ollamaHealth?.connected && ollamaHealth.model_available
-              ? 'bg-[#EBF0E8] border-[#4A6741]/30 text-[#4A6741]'
-              : 'bg-[#F7F1EB] border-[#DFAD56]/55 text-[#9B6814]'
-          }`}
-          title={ollamaHealth?.guidance || `Ollama at ${ollamaHealth?.base_url || '127.0.0.1:11434'}`}
-        >
-          <span className={`w-1.5 h-1.5 rounded-full ${
-            ollamaHealth?.connected && ollamaHealth.model_available ? 'bg-[#4A6741]' : 'bg-[#DFAD56]'
-          }`} />
-          <span>OLLAMA {ollamaHealth?.connected ? (ollamaHealth.model_available ? 'READY' : 'NO MODEL') : 'OFFLINE'}</span>
-        </div>
         <div
           className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono-tech text-[9px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
             doclingConnected
