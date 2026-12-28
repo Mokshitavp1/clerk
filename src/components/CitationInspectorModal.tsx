@@ -3,14 +3,54 @@ import { X, BookOpen, FileText, CheckCircle2 } from 'lucide-react';
 import { LegalChunkRecord } from '../types/clerk.ts';
 
 interface CitationInspectorModalProps {
+  workspaceId: string;
   caseName: string | null;
   targetPage?: number;
+  targetQuotes?: string[];
   onClose: () => void;
 }
 
+function renderHighlightedText(text: string, quote?: string): React.ReactNode {
+  const normalizedQuote = quote?.trim();
+  if (!normalizedQuote) return text;
+
+  const exactIndex = text.toLowerCase().indexOf(normalizedQuote.toLowerCase());
+  if (exactIndex >= 0) {
+    return (
+      <>
+        {text.slice(0, exactIndex)}
+        <mark className="rounded bg-[#F3C677]/70 px-0.5 text-inherit">
+          {text.slice(exactIndex, exactIndex + normalizedQuote.length)}
+        </mark>
+        {text.slice(exactIndex + normalizedQuote.length)}
+      </>
+    );
+  }
+
+  const terms: string[] = [...new Set<string>(normalizedQuote.toLowerCase().match(/[a-z0-9§-]+/g) || [])];
+  if (terms.length === 0) return text;
+  return text.split(/(?<=[.!?])\s+/).map((sentence, index, sentences) => {
+    const words: string[] = sentence.toLowerCase().match(/[a-z0-9§-]+/g) || [];
+    const matchingTerms = terms.filter((term) => words.includes(term)).length;
+    const shouldHighlight = matchingTerms >= Math.max(2, Math.ceil(terms.length * 0.5));
+    return (
+      <React.Fragment key={`${index}-${sentence.slice(0, 12)}`}>
+        {shouldHighlight ? (
+          <mark className="rounded bg-[#F3C677]/70 text-inherit">{sentence}</mark>
+        ) : (
+          sentence
+        )}
+        {index < sentences.length - 1 ? ' ' : ''}
+      </React.Fragment>
+    );
+  });
+}
+
 export const CitationInspectorModal: React.FC<CitationInspectorModalProps> = ({
+  workspaceId,
   caseName,
   targetPage,
+  targetQuotes,
   onClose,
 }) => {
   const [chunks, setChunks] = useState<LegalChunkRecord[]>([]);
@@ -19,23 +59,38 @@ export const CitationInspectorModal: React.FC<CitationInspectorModalProps> = ({
 
   useEffect(() => {
     if (!caseName) return;
+    let cancelled = false;
     setLoading(true);
     setError(null);
-    fetch(`/api/cases/${encodeURIComponent(caseName)}/chunks`)
+    fetch(`/api/cases/${encodeURIComponent(caseName)}/chunks?workspace=${encodeURIComponent(workspaceId)}`)
       .then(async (r) => {
         const data = await r.json();
         if (!r.ok) {
           throw new Error(data.error || `Failed to load chunks (HTTP ${r.status})`);
         }
-        setChunks(data.chunks || []);
+        if (!cancelled) setChunks(data.chunks || []);
       })
       .catch((err) => {
         console.error(err);
-        setChunks([]);
-        setError(err instanceof Error ? err.message : 'Failed to load chunks.');
+        if (!cancelled) {
+          setChunks([]);
+          setError(err instanceof Error ? err.message : 'Failed to load chunks.');
+        }
       })
-      .finally(() => setLoading(false));
-  }, [caseName]);
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [caseName, workspaceId]);
+
+  useEffect(() => {
+    if (loading || !targetPage) return;
+    document
+      .getElementById(`citation-chunk-page-${targetPage}`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [chunks, loading, targetPage]);
 
   if (!caseName) return null;
 
@@ -87,9 +142,14 @@ export const CitationInspectorModal: React.FC<CitationInspectorModalProps> = ({
           ) : (
             chunks.map((chunk) => {
               const isHighlighted = targetPage === chunk.page_number;
+              const targetQuote =
+                targetQuotes?.find((quote) =>
+                  chunk.text.toLowerCase().includes(quote.toLowerCase())
+                ) || targetQuotes?.[0];
               return (
                 <div
                   key={chunk.chunk_id}
+                  id={`citation-chunk-page-${chunk.page_number}`}
                   className={`p-5 rounded-[10px] border transition-all ${
                     isHighlighted
                       ? 'bg-[#FDFBF8] border-[#4A6741] ring-2 ring-[#4A6741]/20'
@@ -114,7 +174,7 @@ export const CitationInspectorModal: React.FC<CitationInspectorModalProps> = ({
                     )}
                   </div>
                   <p className="text-[14.5px] leading-[1.68] text-[#342219] whitespace-pre-line">
-                    {chunk.text}
+                    {renderHighlightedText(chunk.text, isHighlighted ? targetQuote : undefined)}
                   </p>
                 </div>
               );
