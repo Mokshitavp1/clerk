@@ -64,7 +64,9 @@ Clerk retries a failed draft once when its time budget allows. FAST returns the 
 
 ## Evaluation
 
-`npm run evaluate` sends questions through the running `/api/query` endpoint and compares statuses and expected case names. The completed 23-check run used the default five-record, 14-chunk corpus with Ollama unavailable, so its pass counts describe the extractive-fallback path. A separate live-model query check is reported below:
+`npm run evaluate` sends questions through the running `/api/query` endpoint and checks expected statuses, cited authorities, claim-level answer assertions, and whether each asserted claim is present in the cited retrieved page. It also reports expected-source recall, retrieval Recall@3, unexpected citations, and median/p95 latency. Use `npm run evaluate -- --extractive` to run the same checks without generation; otherwise the configured generation path is evaluated. The report labels which mode ran instead of inferring it from Ollama health.
+
+The current 23 questions and claim assertions are a small, hand-authored regression suite over the five-record sample dossier. They test consistency with this app's embedded corpus, not the truth or currency of the underlying law; the corpus and expected assertions have not been independently reviewed. They are a useful engineering gate, not a legal benchmark or substitute for legal review. A previous extractive-fallback run reported 10/10 supported source checks, 10/10 out-of-scope refusals, and 3/3 tricky checks. A separate live-model query check is reported below:
 
 | Check | Method | Result |
 | --- | --- | --- |
@@ -74,7 +76,7 @@ Clerk retries a failed draft once when its time budget allows. FAST returns the 
 | Fallback latency | Supported queries in that run, n=10 | 6 ms median; excludes model generation |
 | Ollama-backed latency | One supported-query check with the configured model, n=1 | 108,149 ms; the expected case source matched, but this is not a percentile |
 
-These are small, hand-authored smoke checks, not an independently labeled legal benchmark. The supported checks validate expected case identity, not claim-by-claim legal correctness. The fallback and Ollama timings are not comparable.
+The historical checks above predate the claim-level assertions and remain smoke-test results, not an independently labeled legal benchmark. The fallback and live-model timings are not comparable.
 
 Development checks:
 
